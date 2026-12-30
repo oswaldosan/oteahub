@@ -1,0 +1,112 @@
+name: release
+
+# Con un tag vX.Y.Z publica el release. En un PR que toca el empaquetado solo arma y prueba el instalador.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [".github/workflows/release.yml", "scripts/**", "Cargo.toml", "src/updater.rs"]
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    env:
+      CERT: ${{ secrets.MACOS_CERT_P12 }}
+      CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: El tag coincide con la versión
+        if: github.event_name == 'push'
+        run: test "$GITHUB_REF_NAME" = "v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Tests
+        run: cargo test --locked
+
+      - name: Build universal
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          mkdir -p dist
+          lipo -create -output dist/oteahub target/{aarch64,x86_64}-apple-darwin/release/oteahub
+          scripts/bundle.sh dist/oteahub dist/OteaHub.app
+
+      - name: Firmar
+        run: |
+          if [ -z "$CERT" ]; then
+            echo "::notice::Sin certificado de Apple: firma ad hoc, macOS pedirá confirmar la primera vez."
+            codesign --force --deep -s - dist/OteaHub.app
+            exit 0
+          fi
+          K="$RUNNER_TEMP/firma.keychain-db"; P="$(uuidgen)"
+          echo "$CERT" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$P" "$K"
+          security set-keychain-settings -lut 21600 "$K"
+          security unlock-keychain -p "$P" "$K"
+          security import "$RUNNER_TEMP/cert.p12" -k "$K" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$P" "$K" >/dev/null
+          security list-keychains -d user -s "$K" login.keychain-db
+          rm "$RUNNER_TEMP/cert.p12"
+          ID=$(security find-identity -v -p codesigning "$K" | awk '/Developer ID Application/ {print $2; exit}')
+          test -n "$ID"
+          echo "SIGN_ID=$ID" >> "$GITHUB_ENV"
+          codesign --force --options runtime --timestamp --entitlements scripts/entitlements.plist -s "$ID" dist/OteaHub.app
+          ditto -c -k --keepParent dist/OteaHub.app dist/notarizar.zip
+          xcrun notarytool submit dist/notarizar.zip --wait --apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" --team-id "$APPLE_TEAM_ID"
+          xcrun stapler staple dist/OteaHub.app
+
+      - name: Instalador
+        run: |
+          ditto -c -k --keepParent dist/OteaHub.app dist/OteaHub-macos.zip
+          scripts/dmg.sh dist/OteaHub.app dist/OteaHub.dmg
+          if [ -n "$SIGN_ID" ]; then
+            codesign --timestamp -s "$SIGN_ID" dist/OteaHub.dmg
+            xcrun notarytool submit dist/OteaHub.dmg --wait --apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" --team-id "$APPLE_TEAM_ID"
+            xcrun stapler staple dist/OteaHub.dmg
+          fi
+
+      - name: Probar el instalador
+        run: |
+          M="$RUNNER_TEMP/dmg"; A="$RUNNER_TEMP/apps"; mkdir -p "$M" "$A"
+          hdiutil attach dist/OteaHub.dmg -mountpoint "$M" -nobrowse -readonly
+          test "$(readlink "$M/Applications")" = /Applications
+          ditto "$M/OteaHub.app" "$A/OteaHub.app"
+          hdiutil detach "$M"
+          codesign --verify --deep --strict --verbose=2 "$A/OteaHub.app"
+          BIN="$A/OteaHub.app/Contents/MacOS/oteahub"
+          lipo "$BIN" -verify_arch arm64 x86_64
+          plutil -lint "$A/OteaHub.app/Contents/Info.plist"
+          # Abre la ventana y revisa que siga viva.
+          "$BIN" & PID=$!; sleep 8; kill -0 $PID; kill $PID
+          cat ~/.oteahub/logs/oteahub.log || true
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            arch -x86_64 "$BIN" & PID=$!; sleep 15; kill -0 $PID; kill $PID; echo "OK en Intel (Rosetta)"
+          else echo "Sin Rosetta: no se probó Intel"; fi
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'pull_request'
+        with:
+          name: OteaHub-dmg
+          path: dist/OteaHub.dmg
+
+      - name: Publicar
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/OteaHub.dmg dist/OteaHub-macos.zip \
+            --verify-tag --latest --title "OTEA HUB ${GITHUB_REF_NAME#v}" --generate-notes

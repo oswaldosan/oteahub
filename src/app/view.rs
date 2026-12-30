@@ -495,7 +495,7 @@ impl App {
                 } else {
                     let tip = match &upd {
                         Upd::NoRepo => tr("El código fuente no tiene un remoto git configurado", "The source folder has no git remote configured").to_string(),
-                        Upd::UpToDate => tr("Al día con el repo", "Up to date with the repo").to_string(),
+                        Upd::UpToDate => tr("Tienes la última versión", "You have the latest version").to_string(),
                         Upd::Error(e) => trf!("No se pudo revisar: {e}", "Could not check: {e}"),
                         _ => tr("Revisando...", "Checking...").to_string(),
                     };

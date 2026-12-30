@@ -1028,8 +1028,8 @@ impl App {
     }
 
     fn start_update(&mut self, ctx: &egui::Context) {
-        let (prog, args) = updater::update_command();
-        match Term::spawn_local(&prog, &args, &updater::source_dir(), &[], ctx.clone()) {
+        let (prog, args, dir) = updater::update_command();
+        match Term::spawn_local(&prog, &args, &dir, &[], ctx.clone()) {
             Ok(t) => {
                 self.upd_term = Some(t);
                 self.upd_open = true;
@@ -1052,7 +1052,7 @@ impl App {
         match upd {
             Upd::Available(_) => self.start_update(ctx),
             Upd::UpToDate => self.toast(trf!("Ya tienes la última versión ({})", "You already have the latest version ({})", updater::short_commit())),
-            Upd::NoRepo => self.toast(tr("Esta instalación no viene de un clon git: clona el repo en ~/oteahub y corre install.sh", "This install is not from a git clone: clone the repo into ~/oteahub and run install.sh")),
+            Upd::NoRepo => self.toast(tr("No encuentro de dónde actualizar. Descarga la última versión desde GitHub.", "Could not find an update source. Download the latest version from GitHub.")),
             Upd::Error(e) => {
                     crate::log::log(format!("check: {e}"));
                     self.toast(trf!("No se pudo buscar actualizaciones: {e}", "Could not check for updates: {e}"));
