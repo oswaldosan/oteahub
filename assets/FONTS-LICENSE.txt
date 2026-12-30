@@ -45,3 +45,6 @@ otherwise to promote the sale, use or other dealings in this Font Software
 without prior written authorization from the Gnome Foundation or Bitstream
 Inc., respectively. For further information, contact: fonts at gnome dot
 org.
+
+Inter-Regular.otf, Inter-Medium.otf, Inter-SemiBold.otf: subconjunto de Inter (https://rsms.me/inter/).
+Copyright (c) 2016 The Inter Project Authors. SIL Open Font License 1.1: https://openfontlicense.org

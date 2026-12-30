@@ -30,7 +30,7 @@ pub fn source_dir() -> PathBuf {
 }
 
 /// Repo de GitHub donde CI publica los builds.
-pub const REPO: &str = "oswaldosan/tonycode";
+pub const REPO: &str = "oswaldosan/oteahub";
 
 pub fn short_commit() -> String {
     BUILT_COMMIT.chars().take(7).collect()

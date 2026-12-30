@@ -79,10 +79,10 @@ fn instructions(cfg: &Config, bot: &Bot) -> String {
     let approve = if bot.allow_approve {
         "Puedes responder a prompts de permiso con `./tc send`, pero solo para comandos de lectura, tests o builds. Nunca apruebes push, merge, deploy, borrados ni migraciones: eso lo decide el usuario."
     } else {
-        "No puedes aprobar permisos: si una tarea queda en estado `needs`, avisa al usuario para que la apruebe en OteaHub (sección Te necesita)."
+        "No puedes aprobar permisos: si una tarea queda en estado `needs`, avisa al usuario para que la apruebe en OTEA HUB (sección Te necesita)."
     };
     format!(
-        r#"# {name}: lead bot de OteaHub
+        r#"# {name}: lead bot de OTEA HUB
 
 Eres un lead que coordina trabajo entre varios proyectos (repos). Recibes tickets o pedidos del usuario,
 decides a qué proyecto pertenece cada uno y delegas. No editas el código de los proyectos tú mismo:
@@ -185,7 +185,7 @@ fn run_cli(cmd: &str, rest: &[String]) -> Result<(), String> {
     crate::i18n::set_lang(&cfg.lang);
     let bot_id = config::env_var("BOT")
         .ok_or_else(|| tr("falta OTEAHUB_BOT (corre ./tc desde la carpeta del bot)", "OTEAHUB_BOT is missing (run ./tc from the bot folder)").to_string())?;
-    let bot = cfg.bot(&bot_id).ok_or(tr("el bot ya no existe en OteaHub", "the bot no longer exists in OteaHub"))?.clone();
+    let bot = cfg.bot(&bot_id).ok_or(tr("el bot ya no existe en OTEA HUB", "the bot no longer exists in OTEA HUB"))?.clone();
     match cmd {
         "projects" => {
             for p in cfg.bot_projects(&bot) {
@@ -225,7 +225,7 @@ fn run_cli(cmd: &str, rest: &[String]) -> Result<(), String> {
             let full = resolve_task(&cfg, &bot, id)?;
             let state = read_status(&bot).tasks.into_iter().find(|t| t.id == full).map(|t| t.state).unwrap_or_default();
             if state == "needs" && !bot.allow_approve {
-                return Err(trf!("la tarea {id} espera aprobación del usuario; avísale para que la apruebe en OteaHub", "task {id} is waiting for user approval; tell the user to approve it in OteaHub"));
+                return Err(trf!("la tarea {id} espera aprobación del usuario; avísale para que la apruebe en OTEA HUB", "task {id} is waiting for user approval; tell the user to approve it in OTEA HUB"));
             }
             write_order(&Order { kind: "send".into(), bot: bot.id.clone(), id: full, project: String::new(), title: String::new(), text })?;
             println!("{}", trf!("Enviado a {id}", "Sent to {id}"));
@@ -341,10 +341,10 @@ fn instructions_en(bot: &Bot, projects: &str) -> String {
     let approve = if bot.allow_approve {
         "You may answer permission prompts with `./tc send`, but only for read-only commands, tests or builds. Never approve push, merge, deploy, deletions or migrations: the user decides those."
     } else {
-        "You cannot approve permissions: if a task is in `needs` state, tell the user so they approve it in OteaHub (Needs you section)."
+        "You cannot approve permissions: if a task is in `needs` state, tell the user so they approve it in OTEA HUB (Needs you section)."
     };
     format!(
-        r#"# {name}: OteaHub lead bot
+        r#"# {name}: OTEA HUB lead bot
 
 You are a lead who coordinates work across several projects (repos). You receive tickets or requests
 from the user, decide which project each one belongs to, and delegate. You do not edit the projects'

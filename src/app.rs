@@ -1,3 +1,6 @@
+mod dialogs;
+mod view;
+
 use crate::config::{self, ChatCfg, Config, Project};
 use crate::term::{self, Term};
 use crate::i18n::tr;
@@ -14,28 +17,6 @@ use std::time::{Duration, Instant};
 // (con el nombre anterior a propósito: así se reconecta a la que ya estaba abierta)
 const QUICK: &str = "tonycode-quick-terminal";
 
-const PANEL: Color32 = Color32::from_rgb(0x16, 0x17, 0x1A);
-const HEAD: Color32 = Color32::from_rgb(0x11, 0x12, 0x14);
-const FIELD: Color32 = Color32::from_rgb(0x0E, 0x0F, 0x11);
-const LINE: Color32 = Color32::from_rgb(0x2A, 0x2D, 0x33);
-const SEL: Color32 = Color32::from_rgb(0x23, 0x26, 0x2C);
-const TEXT: Color32 = Color32::from_rgb(0xE6, 0xE6, 0xE6);
-const MUTED: Color32 = Color32::from_rgb(0x8A, 0x8F, 0x98);
-const DIM: Color32 = Color32::from_rgb(0x5C, 0x61, 0x6B);
-const WORK: Color32 = Color32::from_rgb(0x8A, 0xB4, 0xFF);
-const PERS: Color32 = Color32::from_rgb(0xF0, 0xA0, 0x70);
-const OTHER: Color32 = Color32::from_rgb(0xC3, 0xA6, 0xF0);
-const RUN: Color32 = Color32::from_rgb(0xF0, 0xC0, 0x60);
-const OK: Color32 = Color32::from_rgb(0x7F, 0xC8, 0xA9);
-const NEED: Color32 = Color32::from_rgb(0xF0, 0x71, 0x78);
-
-fn acct_color(name: &str) -> Color32 {
-    match name {
-        "work" => WORK,
-        "personal" => PERS,
-        _ => OTHER,
-    }
-}
 
 #[derive(Clone, Copy, PartialEq)]
 enum St {
@@ -80,65 +61,6 @@ impl ChatRt {
     }
 }
 
-/// Flechita de expandir/colapsar.
-fn chevron(ui: &mut egui::Ui, open: bool) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(vec2(14.0, 18.0), Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(r, 3.0, Color32::from_rgb(0x2C, 0x2F, 0x36));
-    }
-    let c = r.center();
-    let col = if resp.hovered() { TEXT } else { DIM };
-    let pts = if open {
-        vec![c + vec2(-3.5, -1.5), c + vec2(3.5, -1.5), c + vec2(0.0, 2.5)]
-    } else {
-        vec![c + vec2(-1.5, -3.5), c + vec2(-1.5, 3.5), c + vec2(2.5, 0.0)]
-    };
-    ui.painter().add(egui::Shape::convex_polygon(pts, col, egui::Stroke::NONE));
-    resp
-}
-
-fn arrow_btn(ui: &mut egui::Ui, up: bool, enabled: bool) -> bool {
-    let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
-    if enabled && resp.hovered() {
-        ui.painter().rect_filled(r, 4.0, Color32::from_rgb(0x2C, 0x2F, 0x36));
-    }
-    let c = r.center();
-    let col = if enabled { MUTED } else { Color32::from_gray(60) };
-    let pts = if up {
-        vec![c + vec2(-4.0, 2.5), c + vec2(4.0, 2.5), c + vec2(0.0, -3.0)]
-    } else {
-        vec![c + vec2(-4.0, -2.5), c + vec2(4.0, -2.5), c + vec2(0.0, 3.0)]
-    };
-    ui.painter().add(egui::Shape::convex_polygon(pts, col, egui::Stroke::NONE));
-    enabled && resp.clicked()
-}
-
-fn dot(ui: &mut egui::Ui, c: Color32) {
-    let (r, _) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
-    ui.painter().circle_filled(r.center(), 3.5, c);
-}
-
-/// Punto de estado de un chat. En reposo es un anillo vacío.
-fn st_dot(ui: &mut egui::Ui, st: St, review: bool) {
-    if st == St::Sleep && !review {
-        let (r, resp) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
-        ui.painter().circle_stroke(r.center(), 3.0, egui::Stroke::new(1.2_f32, DIM));
-        resp.on_hover_text(tr("En reposo: se cerró por inactividad y se retoma al abrirlo", "Asleep: closed after inactivity, resumes when opened"));
-    } else {
-        dot(ui, st_color(st, review));
-    }
-}
-
-fn st_color(st: St, review: bool) -> Color32 {
-    match st {
-        St::Needs => NEED,
-        _ if review => OK,
-        St::Running => RUN,
-        St::Idle => Color32::from_gray(120),
-        St::Off | St::Exited | St::Sleep => DIM,
-    }
-}
-
 struct Editor {
     path: PathBuf,
     text: String,
@@ -146,8 +68,9 @@ struct Editor {
 }
 
 struct DiffView {
-    status: Vec<String>,
-    lines: Vec<(Color32, String)>,
+    files: Vec<crate::code::FileDiff>,
+    /// Archivo que se está viendo.
+    sel: usize,
 }
 
 enum Act {
@@ -246,13 +169,26 @@ pub struct App {
     want_focus: bool,
     pal: bool,
     pal_q: String,
-    pal_focus: bool,
+    pal_sel: usize,
     files: bool,
     diff_open: bool,
-    gh_open: bool,
+    /// Menú flotante abierto y dónde.
+    pop: Option<(view::Pop, egui::Pos2)>,
+    /// Se abrió en este mismo cuadro: el clic que lo abrió no debe cerrarlo.
+    pop_new: bool,
+    /// El campo de texto que se acaba de mostrar debe tomar el foco.
+    modal_focus: bool,
+    /// Tamaños que se ajustan arrastrando.
+    files_w: f32,
+    diff_w: f32,
+    find_w: f32,
+    quick_h: f32,
+    /// ¿Hay cambios sin commit en el worktree que se va a limpiar?
+    cleanup_dirty: Option<bool>,
     new_wt: bool,
-    browse: Option<PathBuf>,
-    dir_cache: Option<(PathBuf, Vec<(String, bool)>)>,
+    /// Árbol de archivos: contenido de cada carpeta leída y cuáles están abiertas.
+    tree: HashMap<PathBuf, Vec<(String, bool)>>,
+    tree_open: std::collections::HashSet<PathBuf>,
     editor: Option<Editor>,
     diff: Option<DiffView>,
     commit_msg: String,
@@ -305,14 +241,17 @@ impl App {
         let cfg0 = Config::load();
         let font_name = setup_fonts(&cc.egui_ctx, &cfg0.term_font);
         term::set_theme(&cfg0.term_theme);
-        setup_style(&cc.egui_ctx);
-        crate::log::log(format!("OteaHub {} {} iniciado", env!("CARGO_PKG_VERSION"), updater::short_commit()));
+        crate::theme::refresh(&cc.egui_ctx);
+        crate::log::log(format!("OTEA HUB {} {} iniciado", env!("CARGO_PKG_VERSION"), updater::short_commit()));
         crate::daemon::ensure_fresh();
         let cfg = Config::load();
         crate::i18n::set_lang(&cfg.lang);
         let mut cfg = cfg;
         if cfg.term_theme == "tonycode" {
             cfg.term_theme = "OteaHub".into();
+        }
+        if (cfg.term_line - 1.15).abs() < 0.001 {
+            cfg.term_line = config::LINE; // el de fábrica anterior
         }
         cfg.save();
         let last = cfg.last_chat.clone();
@@ -326,13 +265,20 @@ impl App {
             want_focus: false,
             pal: false,
             pal_q: String::new(),
-            pal_focus: false,
+            pal_sel: 0,
             files: false,
             diff_open: false,
-            gh_open: false,
+            pop: None,
+            pop_new: false,
+            modal_focus: false,
+            files_w: crate::theme::FILES_PANEL,
+            diff_w: crate::theme::DIFF_PANEL,
+            find_w: 420.0,
+            quick_h: 240.0,
+            cleanup_dirty: None,
             new_wt: true,
-            browse: None,
-            dir_cache: None,
+            tree: HashMap::new(),
+            tree_open: Default::default(),
             editor: None,
             diff: None,
             commit_msg: String::new(),
@@ -1021,84 +967,6 @@ impl App {
         }
     }
 
-    fn quick_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let here = self.current_dir();
-        let mut close = false;
-        let mut restart = false;
-        let mut cd = false;
-        egui::TopBottomPanel::bottom("quick_terminal")
-            .resizable(true)
-            .default_height(240.0)
-            .height_range(120.0..=900.0)
-            .frame(Frame::new().fill(term::bg()).stroke(egui::Stroke::new(1.0_f32, LINE)))
-            .show_inside(ui, |ui| {
-                Frame::new().fill(HEAD).inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        let col = if self.quick_focus { TEXT } else { MUTED };
-                        ui.label(RichText::new(tr("Terminal", "Terminal")).small().strong().color(col));
-                        ui.label(RichText::new(tr("Ctrl+` o Cmd+J", "Ctrl+` or Cmd+J")).small().color(DIM));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("✕").on_hover_text(tr("Ocultar (sigue corriendo)", "Hide (keeps running)")).clicked() {
-                                close = true;
-                            }
-                            if ui.small_button("↻").on_hover_text(tr("Reiniciar", "Restart")).clicked() {
-                                restart = true;
-                            }
-                            if ui.small_button(tr("Ir a la carpeta actual", "Go to current folder")).on_hover_text(config::short(&here)).clicked() {
-                                cd = true;
-                            }
-                        });
-                    });
-                });
-                let quick = self.quick_focus;
-                let owns = self.term_owns_keys(ctx) && quick;
-                let input = if quick { std::mem::take(&mut self.term_input) } else { Vec::new() };
-                let style = self.term_style();
-                if let Some(t) = self.quick.as_mut().filter(|t| t.is_alive()) {
-                    let r = t.ui(ui, &style, input, owns);
-                    if owns {
-                        let cur = t.last_cursor.unwrap_or(r.rect);
-                        ctx.output_mut(|o| o.ime = Some(egui::output::IMEOutput { rect: r.rect, cursor_rect: cur }));
-                    }
-                    if r.clicked() {
-                        self.quick_focus = true;
-                        ctx.memory_mut(|m| {
-                            if let Some(f) = m.focused() {
-                                m.surrender_focus(f);
-                            }
-                        });
-                    }
-                } else {
-                    ui.add_space(20.0);
-                    ui.vertical_centered(|ui| {
-                        ui.label(RichText::new(tr("La terminal se cerró.", "The terminal closed.")).color(MUTED));
-                        if ui.button(tr("Abrir de nuevo", "Open again")).clicked() {
-                            restart = true;
-                        }
-                    });
-                }
-            });
-        if cd {
-            if let Some(t) = self.quick.as_mut() {
-                let p = here.to_string_lossy().replace('\'', "'\\''");
-                t.write(format!("cd '{p}'\r").as_bytes());
-            }
-            self.quick_focus = true;
-        }
-        if restart {
-            if let Some(t) = self.quick.as_mut() {
-                t.kill();
-            }
-            self.start_quick(true, ctx);
-            self.quick_focus = true;
-        }
-        if close {
-            self.quick_open = false;
-            self.quick_focus = false;
-        }
-    }
-
     /// El teclado va a la terminal si hay chat activo y ningún campo de texto tiene el foco.
     fn term_owns_keys(&self, ctx: &egui::Context) -> bool {
         (self.chat.is_some() || self.bot.is_some() || (self.quick_open && self.quick_focus))
@@ -1277,6 +1145,7 @@ impl App {
 
     fn term_style(&self) -> term::Style {
         term::Style {
+            pad: 20.0,
             size: self.cfg.term_size.clamp(9.0, 24.0),
             line: self.cfg.term_line.clamp(1.0, 1.6),
             cursor: match self.cfg.term_cursor.as_str() {
@@ -1289,12 +1158,14 @@ impl App {
 
     fn shortcuts(&mut self, ctx: &egui::Context, acts: &mut Vec<Act>) {
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K)) {
-            self.pal = !self.pal;
-            self.pal_q.clear();
-            self.pal_focus = true;
+            if self.pal {
+                self.pal = false;
+            } else {
+                self.open_palette();
+            }
         }
-        if self.gh_open && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-            self.gh_open = false;
+        if self.pop.is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.pop = None;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Period)) {
             acts.push(Act::StopVoice);
@@ -1433,7 +1304,7 @@ impl App {
         let chats: usize = self.cfg.groups.iter().flat_map(|g| g.projects.iter()).map(|p| p.chats.len()).sum();
         let live = self.rt.values().filter(|r| r.term.as_ref().map(|t| t.is_alive()).unwrap_or(false)).count();
         format!(
-            "OteaHub {} ({})\nsistema: {os} {}\ndaemon: {daemon}\nproyectos: {} · chats: {chats} · bots: {} · sesiones vivas: {live}\nvoz: {} · idioma: {}\n\n--- log ---\n{}",
+            "OTEA HUB {} ({})\nsistema: {os} {}\ndaemon: {daemon}\nproyectos: {} · chats: {chats} · bots: {} · sesiones vivas: {live}\nvoz: {} · idioma: {}\n\n--- log ---\n{}",
             env!("CARGO_PKG_VERSION"),
             updater::BUILT_COMMIT,
             std::env::consts::ARCH,
@@ -1482,8 +1353,8 @@ impl App {
                 let Some((p, _)) = self.cfg.find_chat(&id) else { return };
                 let ppath = p.path.clone();
                 if self.chat.as_deref() != Some(&id) {
-                    self.browse = None;
-                    self.dir_cache = None;
+                    self.tree.clear();
+                    self.tree_open.clear();
                     self.diff = None;
                     if self.diff_open {
                         self.chat = Some(id.clone());
@@ -1834,33 +1705,14 @@ impl App {
             }
             Act::RefreshDiff => {
                 let Some(cwd) = self.active_cwd() else { return };
-                let status: Vec<String> = git::run(&cwd, &["status", "--porcelain"])
-                    .unwrap_or_default()
-                    .lines()
-                    .map(|s| s.to_string())
-                    .collect();
-                let raw = git::run(&cwd, &["diff", "HEAD"]).or_else(|_| git::run(&cwd, &["diff"])).unwrap_or_default();
-                let lines = raw
-                    .lines()
-                    .take(5000)
-                    .map(|l| {
-                        let c = if l.starts_with("diff --git") {
-                            TEXT
-                        } else if l.starts_with("+++") || l.starts_with("---") || l.starts_with("index ") {
-                            DIM
-                        } else if l.starts_with('+') {
-                            Color32::from_rgb(0xA6, 0xE3, 0xB8)
-                        } else if l.starts_with('-') {
-                            Color32::from_rgb(0xF4, 0xA3, 0xAA)
-                        } else if l.starts_with("@@") {
-                            Color32::from_rgb(0x6E, 0x8B, 0xC4)
-                        } else {
-                            Color32::from_gray(150)
-                        };
-                        (c, l.to_string())
-                    })
-                    .collect();
-                self.diff = Some(DiffView { status, lines });
+                let raw = |a: &[&str]| git::run(&cwd, &[&["-c", "core.quotepath=off"], a].concat());
+                let status = raw(&["status", "--porcelain"]).unwrap_or_default();
+                let diff = raw(&["diff", "HEAD"]).or_else(|_| raw(&["diff"])).unwrap_or_default();
+                // Al actualizar se queda en el mismo archivo.
+                let old = self.diff.as_ref().and_then(|d| d.files.get(d.sel)).map(|f| f.path.clone());
+                let files = crate::code::parse_diff(&status, &diff);
+                let sel = files.iter().position(|f| Some(&f.path) == old.as_ref()).unwrap_or(0);
+                self.diff = Some(DiffView { files, sel });
             }
             Act::Commit => {
                 let Some(cwd) = self.active_cwd() else { return };
@@ -1880,6 +1732,7 @@ impl App {
             }
             Act::SetTheme(t) => {
                 term::set_theme(&t);
+                crate::theme::refresh(ctx);
                 self.cfg.term_theme = t;
                 self.cfg.save();
             }
@@ -2082,960 +1935,6 @@ impl App {
 
     // ---------- UI ----------
 
-    fn top_bar(&mut self, ctx: &egui::Context, acts: &mut Vec<Act>) {
-        egui::TopBottomPanel::top("top")
-            .exact_height(40.0)
-            .frame(Frame::new().fill(PANEL).inner_margin(Margin::symmetric(12, 6)).stroke(egui::Stroke::new(1.0_f32, LINE)))
-            .show(ctx, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.menu_button(RichText::new("OteaHub ▾").strong().color(TEXT), |ui| {
-                        ui.set_min_width(220.0);
-                        let checking = self.upd_checking.load(std::sync::atomic::Ordering::SeqCst);
-                        let busy = checking || self.upd_term.as_ref().map(|t| t.is_alive()).unwrap_or(false);
-                        let label = if busy { tr("Actualizando...", "Updating...") } else { tr("Buscar actualización", "Check for updates") };
-                        if ui.add_enabled(!busy, egui::Button::new(label)).clicked() {
-                            self.check_updates(ctx, true);
-                            ui.close_menu();
-                        }
-                        ui.menu_button(tr("Diagnóstico", "Diagnostics"), |ui| {
-                            ui.set_min_width(220.0);
-                            if ui.button(tr("Copiar diagnóstico", "Copy diagnostics")).clicked() {
-                                ctx.copy_text(self.diagnostics());
-                                self.toast(tr("Diagnóstico copiado al portapapeles", "Diagnostics copied to clipboard"));
-                                ui.close_menu();
-                            }
-                            if ui.button(tr("Abrir carpeta de logs", "Open logs folder")).clicked() {
-                                term::open_url(&crate::log::dir().to_string_lossy());
-                                ui.close_menu();
-                            }
-                        });
-                        ui.separator();
-                        ui.menu_button(tr("Terminal", "Terminal"), |ui| {
-                            ui.set_min_width(240.0);
-                            ui.label(RichText::new(tr("Tema", "Theme")).small().color(MUTED));
-                            for t in term::THEMES {
-                                let on = self.cfg.term_theme == t.name;
-                                ui.horizontal(|ui| {
-                                    let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                                    ui.painter().rect_filled(r, 3.0, Color32::from_rgb((t.bg >> 16) as u8, (t.bg >> 8) as u8, t.bg as u8));
-                                    for (i, c) in [t.ansi[1], t.ansi[2], t.ansi[4]].iter().enumerate() {
-                                        let cr = egui::Rect::from_min_size(r.min + vec2(2.0 + i as f32 * 4.0, 5.0), vec2(3.0, 4.0));
-                                        ui.painter().rect_filled(cr, 0.0, Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, *c as u8));
-                                    }
-                                    if ui.selectable_label(on, t.name).clicked() {
-                                        acts.push(Act::SetTheme(t.name.to_string()));
-                                    }
-                                });
-                            }
-                            ui.separator();
-                            ui.label(RichText::new(trf!("Fuente: {}", "Font: {}", self.font_name)).small().color(MUTED));
-                            if ui.selectable_label(self.cfg.term_font == "auto", tr("Automática (la mejor instalada)", "Automatic (best installed)")).clicked() {
-                                acts.push(Act::SetFont("auto".into()));
-                            }
-                            for f in self.fonts_avail.clone() {
-                                if ui.selectable_label(self.cfg.term_font == f, f).clicked() {
-                                    acts.push(Act::SetFont(f.to_string()));
-                                }
-                            }
-                            ui.separator();
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(tr("Tamaño", "Size")).small().color(MUTED));
-                                if ui.small_button("−").clicked() {
-                                    acts.push(Act::SetTermSize(self.cfg.term_size - 1.0));
-                                }
-                                ui.label(format!("{:.0}", self.cfg.term_size));
-                                if ui.small_button("+").clicked() {
-                                    acts.push(Act::SetTermSize(self.cfg.term_size + 1.0));
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(tr("Interlineado", "Line height")).small().color(MUTED));
-                                for (v, l) in [(1.0_f32, "1.0"), (1.15, "1.15"), (1.3, "1.3")] {
-                                    if ui.selectable_label((self.cfg.term_line - v).abs() < 0.01, l).clicked() {
-                                        acts.push(Act::SetTermLine(v));
-                                    }
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(tr("Cursor", "Cursor")).small().color(MUTED));
-                                for (k, l) in [("bar", tr("Barra", "Bar")), ("block", tr("Bloque", "Block")), ("underline", tr("Subrayado", "Underline"))] {
-                                    if ui.selectable_label(self.cfg.term_cursor == k, l).clicked() {
-                                        acts.push(Act::SetCursor(k.into()));
-                                    }
-                                }
-                            });
-                        });
-                        ui.menu_button(tr("Memoria", "Memory"), |ui| {
-                            ui.set_min_width(290.0);
-                            ui.label(RichText::new(tr("Cerrar terminales sin actividad después de", "Close terminals with no activity after")).small().color(MUTED));
-                            ui.horizontal(|ui| {
-                                for (m, l) in [(5_u32, "5 min"), (15, "15 min"), (30, "30 min"), (60, "1 h"), (0, tr("Nunca", "Never"))] {
-                                    if ui.selectable_label(self.cfg.idle_minutes == m, l).clicked() {
-                                        acts.push(Act::SetIdle(m));
-                                    }
-                                }
-                            });
-                            ui.label(RichText::new(tr("Al abrir el chat, Claude retoma donde se quedó.", "Open the chat and Claude resumes where it left off.")).small().color(DIM));
-                            ui.separator();
-                            if ui.button(tr("Cerrar las inactivas ahora", "Close idle ones now")).clicked() {
-                                acts.push(Act::SleepNow);
-                                ui.close_menu();
-                            }
-                        });
-                        ui.menu_button(tr("Voz", "Voice"), |ui| {
-                            ui.set_min_width(280.0);
-                            let mut on = self.cfg.voice_enabled;
-                            if ui.checkbox(&mut on, tr("Leer un resumen cuando Claude termine", "Read a summary when Claude finishes")).changed() {
-                                acts.push(Act::ToggleVoice);
-                            }
-                            ui.separator();
-                            let lang = if crate::i18n::en() { "en" } else { "es" };
-                            if self.voices_cache.as_ref().map(|(l, _)| l != lang).unwrap_or(true) {
-                                self.voices_cache = Some((lang.to_string(), voice::voices(lang)));
-                            }
-                            ui.label(RichText::new(tr("Voz del sistema", "System voice")).small().color(MUTED));
-                            if ui.selectable_label(self.cfg.voice_name.is_empty(), tr("Predeterminada", "Default")).clicked() {
-                                acts.push(Act::SetVoice(String::new()));
-                            }
-                            let list = self.voices_cache.as_ref().map(|(_, v)| v.clone()).unwrap_or_default();
-                            egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
-                                for (name, loc) in list {
-                                    let t = format!("{name}  ({loc})");
-                                    if ui.selectable_label(self.cfg.voice_name == name, t).clicked() {
-                                        acts.push(Act::SetVoice(name.clone()));
-                                    }
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(tr("Velocidad", "Speed")).small().color(MUTED));
-                                for (r, l) in [(170_u32, tr("Pausada", "Slow")), (195, tr("Normal", "Normal")), (230, tr("Rápida", "Fast"))] {
-                                    if ui.selectable_label(self.cfg.voice_rate == r, l).clicked() {
-                                        acts.push(Act::SetVoiceRate(r));
-                                    }
-                                }
-                            });
-                            if ui.button(tr("Probar voz", "Test voice")).clicked() {
-                                acts.push(Act::TestVoice);
-                            }
-                            ui.separator();
-                            ui.label(
-                                RichText::new(tr(
-                                    "Dictar: escribe /voice tap una vez en Claude (por cuenta). Luego toca Espacio para hablar y otra vez para enviar.",
-                                    "Dictation: type /voice tap once in Claude (per account). Then tap Space to talk and again to send.",
-                                ))
-                                .small()
-                                .color(DIM),
-                            );
-                        });
-                        ui.separator();
-                        ui.label(RichText::new("Idioma / Language").small().color(MUTED));
-                        ui.horizontal(|ui| {
-                            for (code, name) in [("es", "Español"), ("en", "English")] {
-                                if ui.selectable_label(self.cfg.lang == code, name).clicked() {
-                                    acts.push(Act::SetLang(code.to_string()));
-                                    ui.close_menu();
-                                }
-                            }
-                        });
-                        ui.separator();
-                        ui.label(RichText::new(trf!("Versión {} · {}", "Version {} · {}", env!("CARGO_PKG_VERSION"), updater::short_commit())).small().color(DIM));
-                        ui.label(RichText::new(config::short(&updater::source_dir())).small().monospace().color(DIM));
-                    });
-                    let crumb = match self.chat.as_ref().and_then(|id| self.cfg.find_chat(id)) {
-                        Some((p, c)) => format!("{}  /  {}", p.name, c.name),
-                        None => self.bot.as_ref().and_then(|b| self.cfg.bot(b)).map(|b| trf!("Bot  /  {}", "Bot  /  {}", b.name)).unwrap_or_default(),
-                    };
-                    ui.label(RichText::new(crumb).color(MUTED).small());
-                    ui.add_space(24.0);
-                    let b = egui::Button::new(RichText::new(tr("Ir a proyecto o chat                Cmd+K", "Go to project or chat                Cmd+K")).color(DIM).small())
-                        .fill(FIELD)
-                        .min_size(vec2(300.0, 26.0));
-                    if ui.add(b).clicked() {
-                        self.pal = true;
-                        self.pal_q.clear();
-                        self.pal_focus = true;
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        for a in self.cfg.accounts.iter().rev() {
-                            let on = self.cfg.default_account == a.name;
-                            let t = RichText::new(format!("claude-{}", a.name)).small();
-                            let t = if on { t.color(acct_color(&a.name)).strong() } else { t.color(MUTED) };
-                            if ui.selectable_label(on, t).clicked() {
-                                acts.push(Act::SetDefault(a.name.clone()));
-                            }
-                        }
-                        ui.label(RichText::new(tr("Cuenta por defecto", "Default account")).small().color(MUTED));
-                    });
-                });
-            });
-    }
-
-    fn status_bar(&mut self, ctx: &egui::Context) {
-        let speaking = self.is_speaking();
-        let mut stop_voice = false;
-        let mut toggle_quick = false;
-        egui::TopBottomPanel::bottom("status")
-            .exact_height(26.0)
-            .frame(Frame::new().fill(PANEL).inner_margin(Margin::symmetric(12, 3)).stroke(egui::Stroke::new(1.0_f32, LINE)))
-            .show(ctx, |ui| {
-                ui.horizontal_centered(|ui| {
-                    let branch = self.chat.as_ref().and_then(|id| self.rt.get(id)).map(|r| r.branch.clone()).unwrap_or_default();
-                    if !branch.is_empty() {
-                        ui.label(RichText::new(trf!("rama {branch}", "branch {branch}")).small().color(MUTED));
-                    }
-                    let running = self.rt.values().filter(|r| r.st() == St::Running).count();
-                    let agents: usize = self.rt.values().map(|r| r.tracker.running()).sum();
-                    ui.label(RichText::new(trf!("{running} chats activos · {agents} sub agentes", "{running} active chats · {agents} subagents")).small().color(MUTED));
-                    let live = self.rt.values().filter(|r| r.term.as_ref().map(|t| t.is_alive()).unwrap_or(false)).count();
-                    let asleep = self.rt.values().filter(|r| r.st() == St::Sleep).count();
-                    ui.label(RichText::new(trf!("{live} terminales abiertas · {asleep} en reposo", "{live} terminals open · {asleep} asleep")).small().color(MUTED));
-                    let need = self.rt.values().filter(|r| r.attention()).count();
-                    if need > 0 {
-                        ui.label(RichText::new(trf!("{need} te necesitan", "{need} need you")).small().color(NEED));
-                    }
-                    if speaking {
-                        let b = egui::Button::new(RichText::new(tr("■ Detener voz", "■ Stop voice")).small().color(TEXT)).small();
-                        if ui.add(b).on_hover_text("Cmd+.").clicked() {
-                            stop_voice = true;
-                        }
-                        ctx.request_repaint_after(Duration::from_millis(400));
-                    }
-                    if let Some((m, t)) = &self.toast {
-                        if t.elapsed().as_secs() < 6 {
-                            ui.add_space(12.0);
-                            ui.label(RichText::new(m).small().color(OK));
-                        }
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let lbl = RichText::new(tr("Terminal", "Terminal")).small().color(if self.quick_open { TEXT } else { MUTED });
-                        if ui.add(egui::Button::new(lbl).small().selected(self.quick_open)).on_hover_text(tr("Terminal general (Ctrl+` o Cmd+J)", "General terminal (Ctrl+` or Cmd+J)")).clicked() {
-                            toggle_quick = true;
-                        }
-                        let acct = match self.bot.as_ref().and_then(|b| self.cfg.bot(b)) {
-                            Some(b) => b.account.clone(),
-                            None => self
-                                .project
-                                .as_ref()
-                                .and_then(|p| self.cfg.project(p))
-                                .map(|p| p.account.clone())
-                                .unwrap_or(self.cfg.default_account.clone()),
-                        };
-                        ui.label(RichText::new(format!("claude-{acct}")).small().color(acct_color(&acct)));
-                        dot(ui, acct_color(&acct));
-                        let upd = self.upd.lock().map(|u| u.clone()).unwrap_or_default();
-                        let gh = self.current_gh();
-                        let label = match &gh {
-                            Some(a) => {
-                                let h = self.gh_hosts.iter().find(|h| &h.alias == a);
-                                format!("GitHub: {}", h.map(|h| h.label()).unwrap_or(a.clone()))
-                            }
-                            None => tr("GitHub: elegir cuenta", "GitHub: choose account").into(),
-                        };
-                        if ui.selectable_label(self.gh_open, RichText::new(label).small()).clicked() {
-                            self.gh_open = !self.gh_open;
-                        }
-                        match &upd {
-                            Upd::Available(c) => {
-                                let t = RichText::new(trf!("Actualización disponible ({})", "Update available ({})", c.len())).small().strong().color(OK);
-                                if ui.selectable_label(self.upd_open, t).clicked() {
-                                    self.upd_open = true;
-                                }
-                            }
-                            other => {
-                                let tip = match other {
-                                    Upd::NoRepo => tr("El código fuente no tiene un remoto git configurado", "The source folder has no git remote configured").to_string(),
-                                    Upd::UpToDate => tr("Al día con el repo", "Up to date with the repo").to_string(),
-                                    Upd::Error(e) => trf!("No se pudo revisar: {e}", "Could not check: {e}"),
-                                    _ => tr("Revisando...", "Checking...").to_string(),
-                                };
-                                let v = format!("v{} · {}", env!("CARGO_PKG_VERSION"), updater::short_commit());
-                                let r = ui.add(egui::Label::new(RichText::new(v).small().color(DIM)).sense(Sense::click()));
-                                if r.on_hover_text(trf!("{tip}\nClic para buscar y actualizar", "{tip}\nClick to check and update")).clicked() {
-                                    self.check_updates(ctx, true);
-                                }
-                            }
-                        }
-                    });
-                });
-            });
-        if stop_voice {
-            self.stop_speaking();
-        }
-        if toggle_quick {
-            self.toggle_quick(ctx);
-        }
-    }
-
-    fn sidebar(&mut self, ctx: &egui::Context, acts: &mut Vec<Act>) {
-        egui::SidePanel::left("side")
-            .resizable(true)
-            .default_width(280.0)
-            .width_range(230.0..=640.0)
-            .frame(Frame::new().fill(PANEL).inner_margin(Margin::same(10)).stroke(egui::Stroke::new(1.0_f32, LINE)))
-            .show(ctx, |ui| {
-                // Nada en la barra puede empujar su ancho: los textos largos se recortan con "…".
-                // Así el panel se achica y agranda libremente y no queda franja negra.
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                let w = ui.available_width();
-                ui.set_max_width(w);
-                // Te necesita
-                let mut inbox = Vec::new();
-                for g in &self.cfg.groups {
-                    for p in &g.projects {
-                        for c in &p.chats {
-                            if let Some(rt) = self.rt.get(&c.id) {
-                                if rt.attention() {
-                                    let why = if rt.st() == St::Needs { tr("pide permiso", "needs permission") } else { tr("terminó, revisar", "finished, review") };
-                                    inbox.push((c.id.clone(), p.name.clone(), c.name.clone(), why, st_color(rt.st(), rt.review), p.icon.clone(), config::expand(&p.path)));
-                                }
-                            }
-                        }
-                    }
-                }
-                if !inbox.is_empty() {
-                    let open = !self.cfg.inbox_collapsed;
-                    ui.horizontal(|ui| {
-                        let c = chevron(ui, open);
-                        let h = ui.add(egui::Label::new(RichText::new(trf!("TE NECESITA  {}", "NEEDS YOU  {}", inbox.len())).small().strong().color(NEED)).sense(Sense::click()));
-                        if c.clicked() || h.clicked() {
-                            acts.push(Act::ToggleInbox);
-                        }
-                    });
-                    if open {
-                        // Con muchos avisos, la lista tiene su propio scroll para no empujar todo.
-                        egui::ScrollArea::vertical().id_salt("inbox_scroll").max_height(230.0).auto_shrink([false, true]).show(ui, |ui| {
-                        for (id, pn, cn, why, col, icon, pdir) in inbox {
-                            // Dos líneas recortadas (nombre / proyecto · motivo); todo el bloque es clicable.
-                            let fr = Frame::new()
-                                .fill(Color32::from_rgb(0x1A, 0x1C, 0x20))
-                                .corner_radius(4.0)
-                                .inner_margin(Margin { left: 20, right: 6, top: 4, bottom: 4 })
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.horizontal(|ui| {
-                                        // Ícono del proyecto a la izquierda, a la altura de las dos líneas.
-                                        self.icons.paint(ui, icon.as_deref(), Some(&pdir), 22.0);
-                                        ui.vertical(|ui| {
-                                            ui.label(RichText::new(&cn).small().color(TEXT));
-                                            ui.label(RichText::new(format!("{pn} · {why}")).small().color(MUTED));
-                                        });
-                                    });
-                                });
-                            let r = ui.interact(fr.response.rect, egui::Id::new(("inbox", &id)), egui::Sense::click());
-                            if r.hovered() {
-                                ui.painter().rect_stroke(r.rect, 4.0, egui::Stroke::new(1.0_f32, LINE), egui::StrokeKind::Inside);
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                            }
-                            ui.painter().circle_filled(r.rect.left_center() + vec2(10.0, 0.0), 3.5, col);
-                            if r.clicked() {
-                                acts.push(Act::SelectChat(id));
-                            }
-                        }
-                        });
-                    }
-                    ui.add_space(10.0);
-                }
-
-                let bots_open = !self.cfg.bots_collapsed;
-                ui.horizontal(|ui| {
-                    let c = chevron(ui, bots_open);
-                    let h = ui.add(egui::Label::new(RichText::new(tr("BOTS", "BOTS")).small().strong().color(DIM)).sense(Sense::click()));
-                    if c.clicked() || h.clicked() {
-                        acts.push(Act::ToggleBots);
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button("+ bot").clicked() {
-                            self.new_bot = Some(NewBot {
-                                editing: None,
-                                name: String::new(),
-                                account: self.cfg.default_account.clone(),
-                                projects: vec![],
-                                worktree: true,
-                                approve: false,
-                            });
-                        }
-                    });
-                });
-                if self.cfg.bots.is_empty() {
-                    ui.label(RichText::new(tr("Un bot líder reparte tickets entre tus proyectos", "A lead bot splits tickets across your projects")).small().color(DIM));
-                }
-                let bots_list = if bots_open { self.cfg.bots.clone() } else { vec![] };
-                for b in &bots_list {
-                    let sel = self.bot.as_deref() == Some(b.id.as_str());
-                    let (st, review) = self.rt.get(&b.id).map(|r| (r.st(), r.review)).unwrap_or((St::Off, false));
-                    let tasks = self.bot_tasks(&b.id);
-                    let attention = tasks.iter().any(|t| t.3 == St::Needs || t.4);
-                    let expanded = b.expanded.unwrap_or(sel) && !tasks.is_empty();
-                    ui.horizontal(|ui| {
-                        if tasks.is_empty() {
-                            ui.add_space(14.0 + ui.spacing().item_spacing.x);
-                        } else if chevron(ui, expanded).on_hover_text(tr("Mostrar u ocultar sus tareas", "Show or hide its tasks")).clicked() {
-                            acts.push(Act::SetBotExpanded(b.id.clone(), !expanded));
-                        }
-                        st_dot(ui, st, review);
-                        self.icons.paint(ui, b.icon.as_deref(), None, 20.0);
-                        let r = ui.selectable_label(sel, RichText::new(&b.name).color(if sel { TEXT } else { Color32::from_gray(200) }));
-                        if r.clicked() {
-                            acts.push(Act::SelectBot(b.id.clone()));
-                        }
-                        r.context_menu(|ui| {
-                            if ui.button(tr("Editar bot (proyectos, nombre...)", "Edit bot (projects, name...)")).clicked() {
-                                acts.push(Act::EditBot(b.id.clone()));
-                                ui.close_menu();
-                            }
-                            ui.separator();
-                            ui.label(RichText::new(tr("Cuenta Claude del bot", "Bot's Claude account")).small().color(MUTED));
-                            for a in &self.cfg.accounts {
-                                if ui.radio(b.account == a.name, format!("claude-{}", a.name)).clicked() {
-                                    acts.push(Act::SetBotAccount(b.id.clone(), a.name.clone()));
-                                    ui.close_menu();
-                                }
-                            }
-                            ui.separator();
-                            let lbl = if b.allow_approve { tr("Quitar permiso de aprobar", "Remove approval permission") } else { tr("Permitir que apruebe permisos", "Allow it to approve permissions") };
-                            if ui.button(lbl).clicked() {
-                                acts.push(Act::ToggleBotApprove(b.id.clone()));
-                                ui.close_menu();
-                            }
-                            if ui.button(tr("Reiniciar sesión", "Restart session")).clicked() {
-                                acts.push(Act::RestartBot(b.id.clone()));
-                                ui.close_menu();
-                            }
-                            if ui.button(tr("Ícono...", "Icon...")).clicked() {
-                                acts.push(Act::OpenIconPicker(IconTarget::Bot(b.id.clone())));
-                                ui.close_menu();
-                            }
-                            ui.separator();
-                            if ui.button(tr("Eliminar bot", "Delete bot")).clicked() {
-                                acts.push(Act::DeleteBot(b.id.clone()));
-                                ui.close_menu();
-                            }
-                        });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let c = acct_color(&b.account);
-                            let letter = b.account.chars().next().unwrap_or('?').to_ascii_uppercase().to_string();
-                            ui.label(RichText::new(format!(" {letter} ")).small().strong().color(c).background_color(c.gamma_multiply(0.18)))
-                                .on_hover_text(format!("claude-{}", b.account));
-                            if !tasks.is_empty() {
-                                let run = tasks.iter().filter(|t| t.3 == St::Running).count();
-                                let need = tasks.iter().filter(|t| t.3 == St::Needs || t.4).count();
-                                ui.label(RichText::new(tasks.len().to_string()).small().color(DIM))
-                                    .on_hover_text(trf!("{} tareas", "{} tasks", tasks.len()));
-                                if need > 0 {
-                                    ui.label(RichText::new(format!("{need}!")).small().strong().color(NEED))
-                                        .on_hover_text(trf!("{need} te necesitan", "{need} need you"));
-                                }
-                                if run > 0 {
-                                    ui.label(RichText::new(run.to_string()).small().color(RUN))
-                                        .on_hover_text(trf!("{run} trabajando", "{run} working"));
-                                    dot(ui, RUN);
-                                }
-                            } else if attention {
-                                dot(ui, NEED);
-                            }
-                        });
-                    });
-                    if expanded {
-                        ui.indent(("bot_tasks", &b.id), |ui| {
-                            for (id, proj, title, st, review) in &tasks {
-                                ui.horizontal(|ui| {
-                                    st_dot(ui, *st, *review);
-                                    let t = RichText::new(format!("{proj} · {title}")).size(12.0).color(MUTED);
-                                    if ui.selectable_label(false, t).clicked() {
-                                        acts.push(Act::SelectChat(id.clone()));
-                                    }
-                                });
-                            }
-                        });
-                    }
-                }
-                ui.add_space(10.0);
-
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(tr("PROYECTOS", "PROJECTS")).small().strong().color(DIM));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button(tr("+ grupo", "+ group")).clicked() {
-                            self.new_group = Some(String::new());
-                        }
-                        if ui.small_button(tr("+ proyecto", "+ project")).clicked() {
-                            acts.push(Act::AddProject(0));
-                        }
-                        ui.menu_button(RichText::new("···").color(MUTED), |ui| {
-                            if ui.button(tr("Expandir todos", "Expand all")).clicked() {
-                                acts.push(Act::ExpandAll(Some(true)));
-                                ui.close_menu();
-                            }
-                            if ui.button(tr("Colapsar todos", "Collapse all")).clicked() {
-                                acts.push(Act::ExpandAll(Some(false)));
-                                ui.close_menu();
-                            }
-                            if ui
-                                .button(tr("Automático (abiertos y con chats activos)", "Automatic (selected and with open chats)"))
-                                .clicked()
-                            {
-                                acts.push(Act::ExpandAll(None));
-                                ui.close_menu();
-                            }
-                        });
-                    });
-                });
-                let mut close_ng = false;
-                if let Some(buf) = &mut self.new_group {
-                    ui.horizontal(|ui| {
-                        let r = ui.add(egui::TextEdit::singleline(buf).hint_text(tr("Nombre del grupo", "Group name")).desired_width(150.0));
-                        r.request_focus();
-                        if ui.small_button(tr("Crear", "Create")).clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))) {
-                            acts.push(Act::AddGroup(buf.clone()));
-                            close_ng = true;
-                        }
-                        if ui.small_button("x").clicked() {
-                            close_ng = true;
-                        }
-                    });
-                }
-                if close_ng {
-                    self.new_group = None;
-                }
-                ui.add_space(4.0);
-
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    let ngroups = self.cfg.groups.len();
-                    for (gi, g) in self.cfg.groups.iter().enumerate() {
-                        let hr = ui.add(
-                            egui::Label::new(RichText::new(format!("{}   {}", g.name, g.projects.len())).small().color(MUTED))
-                                .sense(Sense::click()),
-                        );
-                        hr.context_menu(|ui| {
-                            if ui.button(tr("Agregar proyecto aquí", "Add project here")).clicked() {
-                                acts.push(Act::AddProject(gi));
-                                ui.close_menu();
-                            }
-                            if g.projects.is_empty() && ui.button(tr("Eliminar grupo", "Delete group")).clicked() {
-                                acts.push(Act::DeleteGroup(gi));
-                                ui.close_menu();
-                            }
-                        });
-                        let n = g.projects.len();
-                        for (pi, p) in g.projects.iter().enumerate() {
-                            let sel = self.project.as_deref() == Some(p.path.as_str());
-                            let needy = p.chats.iter().any(|c| self.rt.get(&c.id).map(|r| r.attention()).unwrap_or(false));
-                            let live = p.chats.iter().any(|c| {
-                                self.rt.get(&c.id).and_then(|r| r.term.as_ref()).map(|t| t.is_alive()).unwrap_or(false)
-                            });
-                            let expanded = p.expanded.unwrap_or(sel || live || needy);
-                            ui.horizontal(|ui| {
-                                if chevron(ui, expanded)
-                                    .on_hover_text(if expanded { tr("Ocultar chats", "Hide chats") } else { tr("Mostrar chats", "Show chats") })
-                                    .clicked()
-                                {
-                                    acts.push(Act::SetExpanded(p.path.clone(), Some(!expanded)));
-                                }
-                                self.icons.paint(ui, p.icon.as_deref(), Some(&config::expand(&p.path)), 18.0);
-                                let t = RichText::new(&p.name).color(if sel { TEXT } else { Color32::from_gray(200) });
-                                let r = ui.selectable_label(sel, t);
-                                if r.clicked() {
-                                    acts.push(Act::SelectProject(p.path.clone()));
-                                }
-                                r.on_hover_text(&p.path).context_menu(|ui| {
-                                    ui.label(RichText::new(tr("Cuenta Claude", "Claude account")).small().color(MUTED));
-                                    for a in &self.cfg.accounts {
-                                        if ui.radio(p.account == a.name, format!("claude-{}", a.name)).clicked() {
-                                            acts.push(Act::SetAccount(p.path.clone(), a.name.clone()));
-                                            ui.close_menu();
-                                        }
-                                    }
-                                    ui.separator();
-                                    ui.label(RichText::new(tr("Mover a grupo", "Move to group")).small().color(MUTED));
-                                    for gj in 0..ngroups {
-                                        if gj != gi && ui.button(&self.cfg.groups[gj].name).clicked() {
-                                            acts.push(Act::MoveToGroup(p.path.clone(), gj));
-                                            ui.close_menu();
-                                        }
-                                    }
-                                    ui.separator();
-                                    if ui.button(tr("Ícono...", "Icon...")).clicked() {
-                                        acts.push(Act::OpenIconPicker(IconTarget::Project(p.path.clone())));
-                                        ui.close_menu();
-                                    }
-                                    if ui.button(tr("Quitar de OteaHub", "Remove from OteaHub")).clicked() {
-                                        acts.push(Act::RemoveProject(p.path.clone()));
-                                        ui.close_menu();
-                                    }
-                                });
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if sel {
-                                        if arrow_btn(ui, false, pi + 1 < n) {
-                                            acts.push(Act::Move(gi, pi, 1));
-                                        }
-                                        if arrow_btn(ui, true, pi > 0) {
-                                            acts.push(Act::Move(gi, pi, -1));
-                                        }
-                                    }
-                                    let c = acct_color(&p.account);
-                                    let letter = p.account.chars().next().unwrap_or('?').to_ascii_uppercase().to_string();
-                                    ui.label(RichText::new(format!(" {letter} ")).small().strong().color(c).background_color(c.gamma_multiply(0.18)))
-                                        .on_hover_text(format!("claude-{}", p.account));
-                                    if !p.chats.is_empty() {
-                                        ui.label(RichText::new(p.chats.len().to_string()).small().color(DIM));
-                                    }
-                                    if needy {
-                                        dot(ui, NEED);
-                                    }
-                                });
-                            });
-                            if expanded {
-                                ui.indent(("chats", &p.path), |ui| {
-                                    for c in &p.chats {
-                                        let rt = self.rt.get(&c.id);
-                                        let st = rt.map(|r| r.st()).unwrap_or(St::Off);
-                                        let review = rt.map(|r| r.review).unwrap_or(false);
-                                        let on = self.chat.as_deref() == Some(c.id.as_str());
-                                        ui.horizontal(|ui| {
-                                            st_dot(ui, st, review);
-                                            let wt = if c.worktree.is_some() { "  · wt" } else { "" };
-                                            let t = RichText::new(format!("{}{}{wt}", if c.is_shell() { "$ " } else { "" }, c.name)).size(12.5).color(if on { TEXT } else { MUTED });
-                                            let r = ui.selectable_label(on, t);
-                                            if r.clicked() {
-                                                acts.push(Act::SelectChat(c.id.clone()));
-                                            }
-                                            r.context_menu(|ui| {
-                                                if ui.button(tr("Renombrar", "Rename")).clicked() {
-                                                    self.rename = Some((c.id.clone(), c.name.clone()));
-                                                    ui.close_menu();
-                                                }
-                                                if ui.button(tr("Reiniciar sesión", "Restart session")).clicked() {
-                                                    acts.push(Act::Restart(c.id.clone()));
-                                                    ui.close_menu();
-                                                }
-                                                if ui.button(tr("Detener", "Stop")).clicked() {
-                                                    acts.push(Act::Stop(c.id.clone()));
-                                                    ui.close_menu();
-                                                }
-                                                ui.separator();
-                                                if ui.button(tr("Eliminar chat", "Delete chat")).clicked() {
-                                                    acts.push(Act::DeleteChat(c.id.clone()));
-                                                    ui.close_menu();
-                                                }
-                                            });
-                                            if let Some(rt) = rt {
-                                                if !rt.tracker.agents.is_empty() {
-                                                    ui.label(RichText::new(format!("{} ag", rt.tracker.agents.len())).small().color(DIM));
-                                                }
-                                            }
-                                        });
-                                        if on {
-                                            if let Some(rt) = rt {
-                                                let ag = &rt.tracker.agents;
-                                                let (shown, hidden) = agents_for_display(ag, 5);
-                                                let chars = ((ui.available_width() - 30.0) / 6.8).max(12.0) as usize;
-                                                for a in &shown {
-                                                    let col = if a.done { OK } else { RUN };
-                                                    ui.add(
-                                                        egui::Label::new(
-                                                            RichText::new(format!("  └ {}", ellip(&a.desc, chars))).monospace().size(11.0).color(col),
-                                                        )
-                                                        .extend(),
-                                                    )
-                                                    .on_hover_text(format!("{} · {}", a.kind, a.desc));
-                                                }
-                                                if hidden > 0 {
-                                                    ui.label(RichText::new(trf!("    +{hidden} más", "    +{hidden} more")).small().color(DIM));
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if ui.add(egui::Button::new(RichText::new(tr("+ Nuevo chat", "+ New chat")).small().color(MUTED)).frame(false)).clicked() {
-                                        acts.push(Act::NewChat(p.path.clone()));
-                                    }
-                                });
-                                ui.add_space(4.0);
-                            }
-                        }
-                        ui.add_space(10.0);
-                    }
-                    if self.cfg.groups.iter().all(|g| g.projects.is_empty()) {
-                        ui.label(RichText::new(tr("Agrega tu primer proyecto con + proyecto", "Add your first project with + project")).small().color(DIM));
-                    }
-                });
-            });
-    }
-
-    fn central(&mut self, ctx: &egui::Context, acts: &mut Vec<Act>) {
-        egui::CentralPanel::default().frame(Frame::new().fill(term::bg())).show(ctx, |ui| {
-            if self.quick_open {
-                self.quick_panel(ui, ctx);
-            }
-            if let Some(bid) = self.bot.clone() {
-                self.bot_view(ui, ctx, &bid, acts);
-                return;
-            }
-            let Some(cid) = self.chat.clone() else {
-                ui.centered_and_justified(|ui| {
-                    ui.label(RichText::new(tr("Elige un proyecto o agrega uno con + proyecto\nCmd+K para buscar · Cmd+T nuevo chat", "Pick a project or add one with + project\nCmd+K to search · Cmd+T new chat")).color(DIM));
-                });
-                return;
-            };
-            let Some((p, c)) = self.cfg.find_chat(&cid).map(|(p, c)| (p.clone(), c.clone())) else { return };
-            let cwd = Self::chat_cwd(&p, &c);
-            let (st, review) = self.rt.get(&cid).map(|r| (r.st(), r.review)).unwrap_or((St::Off, false));
-
-            Frame::new().fill(HEAD).inner_margin(Margin::symmetric(12, 7)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.allocate_ui_with_layout(vec2(ui.available_width(), 24.0), Layout::right_to_left(Align::Center), |ui| {
-                        ui.menu_button("▾", |ui| {
-                            ui.set_min_width(220.0);
-                            if ui.button(tr("+ Shell (terminal normal)", "+ Shell (plain terminal)")).clicked() {
-                                acts.push(Act::NewShell(p.path.clone()));
-                                ui.close_menu();
-                            }
-                            ui.checkbox(&mut self.new_wt, tr("Chats nuevos con worktree propio", "New chats get their own worktree"));
-                        });
-                        if ui.button("+ Chat").on_hover_text("Cmd+T").clicked() {
-                            acts.push(Act::NewChat(p.path.clone()));
-                        }
-                        if c.branch.is_some() {
-                            let pr = self.rt.get(&c.id).and_then(|r| r.pr.clone());
-                            let label = match &pr {
-                                Some(p) => format!("PR · {}", p.state.to_lowercase()),
-                                None => "PR".into(),
-                            };
-                            ui.menu_button(label, |ui| {
-                                match &pr {
-                                    Some(p) => {
-                                        if ui.button(tr("Abrir PR en el navegador", "Open PR in browser")).on_hover_text(&p.url).clicked() {
-                                            acts.push(Act::OpenPr(c.id.clone()));
-                                            ui.close_menu();
-                                        }
-                                    }
-                                    None => {
-                                        if ui.button(tr("Subir rama y crear PR", "Push branch and create PR")).clicked() {
-                                            acts.push(Act::CreatePr(c.id.clone()));
-                                            ui.close_menu();
-                                        }
-                                    }
-                                }
-                                if ui.button(tr("Actualizar estado", "Refresh status")).clicked() {
-                                    acts.push(Act::CheckPr(c.id.clone()));
-                                    ui.close_menu();
-                                }
-                                ui.separator();
-                                if ui.button(tr("Limpiar worktree y rama...", "Clean up worktree and branch...")).clicked() {
-                                    acts.push(Act::Cleanup(c.id.clone()));
-                                    ui.close_menu();
-                                }
-                            });
-                        }
-                        ui.separator();
-                        for a in self.cfg.accounts.iter().rev() {
-                            let on = p.account == a.name;
-                            let t = RichText::new(&a.name).small();
-                            let t = if on { t.color(acct_color(&a.name)).strong() } else { t.color(MUTED) };
-                            if ui.selectable_label(on, t).on_hover_text(tr("Cuenta con la que arranca este proyecto", "Account this project starts with")).clicked() {
-                                acts.push(Act::SetAccount(p.path.clone(), a.name.clone()));
-                            }
-                        }
-                        ui.separator();
-                        if ui.selectable_label(self.diff_open, tr("Cambios", "Changes")).clicked() {
-                            self.diff_open = !self.diff_open;
-                            if self.diff_open {
-                                self.files = false;
-                                acts.push(Act::RefreshDiff);
-                            }
-                        }
-                        let has_sum = self.rt.get(&cid).and_then(|r| r.last_summary.as_ref()).is_some();
-                        if has_sum
-                            && ui
-                                .button(tr("Escuchar", "Listen"))
-                                .on_hover_text(tr("Lee en voz alta el resumen de la última respuesta", "Reads aloud the summary of the last reply"))
-                                .clicked()
-                        {
-                            acts.push(Act::Replay(cid.clone()));
-                        }
-                        if ui
-                            .button(tr("Pegar imagen", "Paste image"))
-                            .on_hover_text(tr(
-                                "Pega la imagen del portapapeles en Claude (igual que Ctrl+V). También puedes arrastrar imágenes o archivos a la terminal.",
-                                "Pastes the clipboard image into Claude (same as Ctrl+V). You can also drag images or files onto the terminal.",
-                            ))
-                            .clicked()
-                        {
-                            acts.push(Act::PasteImage(cid.clone()));
-                        }
-                        if ui.selectable_label(self.files, tr("Archivos", "Files")).clicked() {
-                            self.files = !self.files;
-                            if self.files {
-                                self.diff_open = false;
-                            }
-                        }
-                        if ui.button("↻").on_hover_text(tr("Reiniciar sesión", "Restart session")).clicked() {
-                            acts.push(Act::Restart(cid.clone()));
-                        }
-                    // Lo de la izquierda usa solo el espacio que sobra y se recorta.
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    st_dot(ui, st, review);
-                    if self.icons.paint(ui, p.icon.as_deref(), Some(&config::expand(&p.path)), 20.0) {
-                        ui.label(RichText::new(&p.name).color(MUTED)).on_hover_text(&p.path);
-                        ui.label(RichText::new("/").color(DIM));
-                    }
-                    ui.add(egui::Label::new(RichText::new(&c.name).strong().color(TEXT)).truncate());
-                    if let Some(b) = &c.branch {
-                        ui.add(egui::Label::new(RichText::new(b).small().monospace().color(MUTED)).truncate()).on_hover_text(tr("Worktree propio", "Own worktree"));
-                    }
-                    if let Some(bn) = c.bot.as_ref().and_then(|b| self.cfg.bot(b)).map(|b| b.name.clone()) {
-                        ui.add(egui::Label::new(RichText::new(trf!("delegado por {bn}", "delegated by {bn}")).small().color(OTHER)).truncate());
-                    }
-                    if !c.is_shell() {
-                        ui.add(egui::Label::new(RichText::new(format!("↺ {}", &c.session_id[..8.min(c.session_id.len())])).small().color(DIM)).truncate())
-                            .on_hover_text(trf!("Sesión {}\nSe retoma con claude --resume", "Session {}\nResumed with claude --resume", c.session_id));
-                    }
-                    });
-                });
-            });
-
-            // Sub agentes
-            if let Some(rt) = self.rt.get(&cid) {
-                if !rt.tracker.agents.is_empty() {
-                    let width = ui.available_width();
-                    Frame::new().inner_margin(Margin::symmetric(12, 6)).fill(term::bg()).show(ui, |ui| {
-                        ui.set_max_width(width - 24.0);
-                        let ag = &rt.tracker.agents;
-                        let running = ag.iter().filter(|a| !a.done).count();
-                        let (shown, hidden) = agents_for_display(ag, 12);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(trf!("SUB AGENTES  {running} corriendo · {} listos", "SUBAGENTS  {running} running · {} done", ag.len() - running))
-                                    .small()
-                                    .strong()
-                                    .color(DIM),
-                            );
-                        });
-                        egui::ScrollArea::horizontal().id_salt("agents_strip").max_width(width - 24.0).show(ui, |ui| {
-                          ui.horizontal(|ui| {
-                            for a in &shown {
-                                let col = if a.done { OK } else { RUN };
-                                let kind = if a.kind == "general-purpose" { String::new() } else { format!("{} · ", a.kind) };
-                                let txt = format!("{kind}{}", ellip(&a.desc, 34));
-                                Frame::new()
-                                    .fill(PANEL)
-                                    .stroke(egui::Stroke::new(1.0_f32, LINE))
-                                    .corner_radius(10)
-                                    .inner_margin(Margin::symmetric(8, 2))
-                                    .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            dot(ui, col);
-                                            ui.add(egui::Label::new(RichText::new(txt).small().color(TEXT)).extend())
-                                                .on_hover_text(format!("{} · {}", a.kind, a.desc));
-                                        });
-                                    });
-                            }
-                            if hidden > 0 {
-                                ui.label(RichText::new(trf!("+{hidden} más", "+{hidden} more")).small().color(DIM));
-                            }
-                          });
-                        });
-                    });
-                }
-            }
-
-            if self.files {
-                egui::SidePanel::left("files_panel")
-                    .resizable(true)
-                    .default_width(640.0)
-                    .frame(Frame::new().fill(Color32::from_rgb(0x14, 0x15, 0x18)).stroke(egui::Stroke::new(1.0_f32, LINE)))
-                    .show_inside(ui, |ui| self.files_ui(ui, &cwd, acts));
-            }
-            if self.diff_open {
-                egui::SidePanel::right("diff_panel")
-                    .resizable(true)
-                    .default_width(680.0)
-                    .frame(Frame::new().fill(Color32::from_rgb(0x14, 0x15, 0x18)).inner_margin(Margin::same(10)).stroke(egui::Stroke::new(1.0_f32, LINE)))
-                    .show_inside(ui, |ui| self.diff_ui(ui, acts));
-            }
-
-            self.term_view(ui, ctx, &cid, &cwd, false, acts);
-        });
-    }
-
-    fn term_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, key: &str, cwd: &Path, is_bot: bool, acts: &mut Vec<Act>) {
-        // Panel de búsqueda (Cmd+F): busca en el historial, no mueve la terminal.
-        if self.find.as_ref().map(|f| f.key == key).unwrap_or(false) {
-            let due = self.find.as_ref().map(|f| f.due()).unwrap_or(false);
-            if due {
-                let path = self.transcript_path(key);
-                let term = self.rt.get(key).and_then(|r| r.term.as_ref());
-                if let Some(f) = self.find.as_mut() {
-                    f.refresh(path.as_deref(), || term.map(|t| t.all_lines().0).unwrap_or_default());
-                }
-            }
-            let mut close = false;
-            if let Some(f) = self.find.as_mut() {
-                egui::SidePanel::right(egui::Id::new(("find_panel", key)))
-                    .resizable(true)
-                    .default_width(420.0)
-                    .width_range(280.0..=900.0)
-                    .frame(Frame::new().fill(Color32::from_rgb(0x14, 0x15, 0x18)).inner_margin(Margin::same(10)).stroke(egui::Stroke::new(1.0_f32, LINE)))
-                    .show_inside(ui, |ui| close = f.ui(ui));
-            }
-            if close {
-                self.find = None;
-            }
-        }
-        let want = std::mem::take(&mut self.want_focus);
-        let quick = self.quick_open && self.quick_focus;
-        let focused = self.term_owns_keys(ctx) && !quick;
-        let input = if quick { Vec::new() } else { std::mem::take(&mut self.term_input) };
-        let style = self.term_style();
-        let rt = self.rt.entry(key.to_string()).or_default();
-        match &mut rt.term {
-            Some(t) if t.is_alive() => {
-                let r = t.ui(ui, &style, input, focused);
-                if let Some(f) = t.clicked_link.take() {
-                    acts.push(Act::OpenLink(f));
-                }
-                if focused {
-                    let cur = t.last_cursor.unwrap_or(r.rect);
-                    ctx.output_mut(|o| o.ime = Some(egui::output::IMEOutput { rect: r.rect, cursor_rect: cur }));
-                }
-                let dropped: Vec<String> = ctx.input(|i| {
-                    i.raw.dropped_files.iter().filter_map(|f| f.path.as_ref().map(|p| p.to_string_lossy().to_string())).collect()
-                });
-                if !dropped.is_empty() {
-                    let txt = dropped
-                        .iter()
-                        .map(|p| if p.contains(' ') || p.contains('\'') { format!("'{}'", p.replace('\'', "'\\''")) } else { p.clone() })
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    t.paste(&format!("{txt} "));
-                }
-                if r.clicked() || want {
-                    self.quick_focus = false;
-                    ctx.memory_mut(|m| {
-                        if let Some(f) = m.focused() {
-                            m.surrender_focus(f);
-                        }
-                    });
-                }
-            }
-            _ => {
-                ui.add_space(40.0);
-                ui.vertical_centered(|ui| {
-                    let msg = match (&rt.err, rt.st()) {
-                        (Some(e), _) => trf!("No se pudo iniciar Claude:\n{e}", "Could not start Claude:\n{e}"),
-                        (None, St::Exited) => tr("La sesión de Claude terminó.", "The Claude session ended.").into(),
-                        _ => tr("Sesión detenida.", "Session stopped.").into(),
-                    };
-                    ui.label(RichText::new(msg).color(MUTED));
-                    ui.add_space(8.0);
-                    ui.label(RichText::new(config::short(cwd)).small().monospace().color(DIM));
-                    ui.add_space(12.0);
-                    if ui.button(tr("Iniciar sesión de Claude", "Start Claude session")).clicked() {
-                        acts.push(if is_bot { Act::RestartBot(key.to_string()) } else { Act::Restart(key.to_string()) });
-                    }
-                });
-            }
-        }
-    }
-
     fn bot_tasks(&self, bid: &str) -> Vec<(String, String, String, St, bool)> {
         let mut v = Vec::new();
         for g in &self.cfg.groups {
@@ -3049,631 +1948,11 @@ impl App {
         v
     }
 
-    fn bot_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, bid: &str, acts: &mut Vec<Act>) {
-        let Some(bot) = self.cfg.bot(bid).cloned() else { return };
-        let (st, review) = self.rt.get(bid).map(|r| (r.st(), r.review)).unwrap_or((St::Off, false));
-        let tasks = self.bot_tasks(bid);
-        Frame::new().fill(HEAD).inner_margin(Margin::symmetric(12, 7)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                st_dot(ui, st, review);
-                self.icons.paint(ui, bot.icon.as_deref(), None, 22.0);
-                ui.label(RichText::new(&bot.name).strong().color(TEXT));
-                ui.label(RichText::new("lead bot").small().color(OTHER));
-                let scope = if bot.projects.is_empty() { tr("todos los proyectos", "all projects").to_string() } else { trf!("{} proyectos", "{} projects", bot.projects.len()) };
-                ui.label(RichText::new(trf!("{} tareas · {scope}", "{} tasks · {scope}", tasks.len())).small().color(DIM));
-                if bot.allow_approve {
-                    ui.label(RichText::new(tr("puede aprobar permisos", "can approve permissions")).small().color(RUN));
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("↻").on_hover_text(tr("Reiniciar sesión del bot", "Restart bot session")).clicked() {
-                        acts.push(Act::RestartBot(bot.id.clone()));
-                    }
-                    if ui
-                        .button(tr("Pegar imagen", "Paste image"))
-                        .on_hover_text(tr("Pega la imagen del portapapeles en Claude (igual que Ctrl+V)", "Pastes the clipboard image into Claude (same as Ctrl+V)"))
-                        .clicked()
-                    {
-                        acts.push(Act::PasteImage(bot.id.clone()));
-                    }
-                    ui.separator();
-                    for a in self.cfg.accounts.iter().rev() {
-                        let on = bot.account == a.name;
-                        let t = RichText::new(&a.name).small();
-                        let t = if on { t.color(acct_color(&a.name)).strong() } else { t.color(MUTED) };
-                        if ui.selectable_label(on, t).on_hover_text(tr("Cuenta de Claude con la que trabaja el bot", "Claude account the bot works with")).clicked() {
-                            acts.push(Act::SetBotAccount(bot.id.clone(), a.name.clone()));
-                        }
-                    }
-                });
-            });
-        });
-        if !tasks.is_empty() {
-            Frame::new().inner_margin(Margin::symmetric(12, 6)).fill(term::bg()).show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(tr("TAREAS", "TASKS")).small().strong().color(DIM));
-                    for (id, proj, title, st, review) in &tasks {
-                        Frame::new()
-                            .fill(PANEL)
-                            .stroke(egui::Stroke::new(1.0_f32, LINE))
-                            .corner_radius(10)
-                            .inner_margin(Margin::symmetric(8, 1))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    st_dot(ui, *st, *review);
-                                    let b = egui::Button::new(RichText::new(format!("{proj} · {title}")).small().color(TEXT)).frame(false);
-                                    if ui.add(b).on_hover_text(trf!("Abrir tarea {}", "Open task {}", &id[..8])).clicked() {
-                                        acts.push(Act::SelectChat(id.clone()));
-                                    }
-                                });
-                            });
-                    }
-                });
-            });
-        }
-        let dir = bot.dir();
-        self.term_view(ui, ctx, bid, &dir, true, acts);
-    }
-
-    fn files_ui(&mut self, ui: &mut egui::Ui, root: &Path, acts: &mut Vec<Act>) {
-        ui.set_min_size(ui.available_size());
-        let dir = self.browse.clone().filter(|d| d.starts_with(root)).unwrap_or_else(|| root.to_path_buf());
-        let need = self.dir_cache.as_ref().map(|(d, _)| d != &dir).unwrap_or(true);
-        if need {
-            let mut entries: Vec<(String, bool)> = std::fs::read_dir(&dir)
-                .map(|rd| {
-                    rd.flatten()
-                        .map(|e| (e.file_name().to_string_lossy().to_string(), e.file_type().map(|t| t.is_dir()).unwrap_or(false)))
-                        .filter(|(n, _)| n != ".git" && n != ".DS_Store")
-                        .collect()
-                })
-                .unwrap_or_default();
-            entries.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.to_lowercase().cmp(&b.0.to_lowercase())));
-            self.dir_cache = Some((dir.clone(), entries));
-        }
-        egui::SidePanel::left("file_list")
-            .resizable(true)
-            .default_width(210.0)
-            .frame(Frame::new().inner_margin(Margin::same(8)))
-            .show_inside(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(tr("Archivos", "Files")).strong());
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button("x").clicked() {
-                            self.files = false;
-                        }
-                        if ui.small_button("↻").clicked() {
-                            self.dir_cache = None;
-                        }
-                    });
-                });
-                let rel = dir.strip_prefix(root).map(|r| r.display().to_string()).unwrap_or_default();
-                ui.label(RichText::new(format!("./{rel}")).small().monospace().color(DIM));
-                ui.add_space(4.0);
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    if dir != root {
-                        if ui.selectable_label(false, RichText::new("..").color(MUTED)).clicked() {
-                            self.browse = dir.parent().map(|p| p.to_path_buf());
-                        }
-                    }
-                    if let Some((_, entries)) = &self.dir_cache {
-                        for (name, is_dir) in entries {
-                            let path = dir.join(name);
-                            let open = self.editor.as_ref().map(|e| e.path == path).unwrap_or(false);
-                            let t = if *is_dir {
-                                RichText::new(format!("{name}/")).color(MUTED)
-                            } else {
-                                RichText::new(name).color(Color32::from_gray(200))
-                            };
-                            if ui.selectable_label(open, t).clicked() {
-                                if *is_dir {
-                                    self.browse = Some(path);
-                                } else {
-                                    acts.push(Act::OpenFile(path));
-                                }
-                            }
-                        }
-                    }
-                });
-            });
-        egui::CentralPanel::default().frame(Frame::new().inner_margin(Margin::same(8))).show_inside(ui, |ui| {
-            let mut save = false;
-            let mut discard = false;
-            if let Some(ed) = &mut self.editor {
-                ui.horizontal(|ui| {
-                    let rel = ed.path.strip_prefix(root).map(|r| r.display().to_string()).unwrap_or(ed.path.display().to_string());
-                    ui.label(RichText::new(rel).small().monospace());
-                    if ed.dirty {
-                        ui.label(RichText::new(tr("● sin guardar", "● unsaved")).small().color(RUN));
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add_enabled(ed.dirty, egui::Button::new(tr("Guardar", "Save"))).on_hover_text("Cmd+S").clicked() {
-                            save = true;
-                        }
-                        if ed.dirty && ui.small_button(tr("Descartar", "Discard")).clicked() {
-                            discard = true;
-                        }
-                    });
-                });
-                ui.add_space(4.0);
-                egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-                    let r = ui.add(
-                        egui::TextEdit::multiline(&mut ed.text)
-                            .code_editor()
-                            .desired_width(f32::INFINITY)
-                            .desired_rows(40)
-                            .frame(false),
-                    );
-                    if r.changed() {
-                        ed.dirty = true;
-                    }
-                });
-            } else {
-                ui.centered_and_justified(|ui| {
-                    ui.label(RichText::new(tr("Elige un archivo para editarlo", "Pick a file to edit")).color(DIM));
-                });
-            }
-            if save {
-                self.save_editor();
-            }
-            if discard {
-                self.editor = None;
-            }
-        });
-    }
-
-    fn diff_ui(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
-        ui.set_min_size(ui.available_size());
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(tr("Cambios", "Changes")).strong());
-            let n = self.diff.as_ref().map(|d| d.status.len()).unwrap_or(0);
-            ui.label(RichText::new(trf!("{n} archivos", "{n} files")).small().color(MUTED));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.small_button("x").clicked() {
-                    self.diff_open = false;
-                }
-                if ui.small_button("↻").clicked() {
-                    acts.push(Act::RefreshDiff);
-                }
-            });
-        });
-        ui.add_space(6.0);
-        let has = self.diff.as_ref().map(|d| !d.status.is_empty()).unwrap_or(false);
-        ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.commit_msg).hint_text(tr("Mensaje del commit", "Commit message")).desired_width(ui.available_width() - 170.0));
-            if ui.add_enabled(has && !self.commit_msg.trim().is_empty(), egui::Button::new("Commit")).clicked() {
-                acts.push(Act::Commit);
-            }
-            if ui.add_enabled(has, egui::Button::new(tr("Revertir", "Revert"))).clicked() {
-                self.confirm_revert = true;
-            }
-        });
-        ui.add_space(6.0);
-        if let Some(d) = &self.diff {
-            for s in &d.status {
-                ui.label(RichText::new(s).small().monospace().color(MUTED));
-            }
-            ui.separator();
-            egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-                for (c, l) in &d.lines {
-                    ui.label(RichText::new(l).monospace().size(12.0).color(*c));
-                }
-                if d.status.is_empty() {
-                    ui.label(RichText::new(tr("Sin cambios pendientes.", "No pending changes.")).color(DIM));
-                }
-            });
-        }
-    }
-
-    fn modals(&mut self, ctx: &egui::Context, acts: &mut Vec<Act>) {
-        if let Some((target, mut robot)) = self.icon_pick.clone() {
-            let mut close = false;
-            let detected = match &target {
-                IconTarget::Project(p) => self.icons.detected(&config::expand(p)),
-                IconTarget::Bot(_) => None,
-            };
-            egui::Modal::new(egui::Id::new("icon_pick")).show(ctx, |ui| {
-                ui.set_width(620.0);
-                ui.label(RichText::new(tr("Ícono", "Icon")).strong().size(16.0));
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(vec2(84.0, 84.0), Sense::hover());
-                    ui.painter().rect_filled(rect, 10.0, Color32::from_rgb(0x1A, 0x1C, 0x20));
-                    crate::icons::draw_robot(ui.painter(), rect.shrink(8.0), &robot);
-                    ui.add_space(8.0);
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(tr("Robot", "Robot")).small().color(MUTED));
-                        ui.horizontal_wrapped(|ui| {
-                            for (key, es, en) in crate::icons::STYLES {
-                                let r = crate::icons::Robot { style: key.to_string(), ..robot.clone() };
-                                if crate::icons::robot_rect_preview(ui, &r, 48.0, robot.style == *key).on_hover_text(tr(es, en)).clicked() {
-                                    robot.style = key.to_string();
-                                }
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            for (i, c) in crate::icons::COLORS.iter().enumerate() {
-                                let (rect, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
-                                ui.painter().circle_filled(rect.center(), 8.0, Color32::from_rgb(c[0], c[1], c[2]));
-                                if robot.color == i {
-                                    ui.painter().circle_stroke(rect.center(), 9.5, egui::Stroke::new(1.5_f32, TEXT));
-                                }
-                                if resp.clicked() {
-                                    robot.color = i;
-                                }
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(tr("Iniciales", "Initials")).small().color(MUTED));
-                            let mut ini = robot.initials.clone();
-                            if ui.add(egui::TextEdit::singleline(&mut ini).desired_width(50.0).char_limit(3)).changed() {
-                                robot.initials = ini.chars().filter(|c| !c.is_whitespace() && *c != ':').take(3).collect();
-                            }
-                            ui.label(RichText::new(tr("(vacío = sin iniciales)", "(empty = none)")).small().color(DIM));
-                        });
-                    });
-                });
-                ui.add_space(8.0);
-                if ui.button(tr("Usar este robot", "Use this robot")).clicked() {
-                    acts.push(Act::SetIcon(target.clone(), Some(robot.encode())));
-                }
-                ui.separator();
-                ui.label(RichText::new(tr("O una imagen (logo de la empresa o del app)", "Or an image (company or app logo)")).small().color(MUTED));
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button(tr("Elegir imagen...", "Choose image...")).clicked() {
-                        acts.push(Act::PickIconFile(target.clone()));
-                    }
-                    if let IconTarget::Project(_) = &target {
-                        let lbl = match &detected {
-                            Some(_) => tr("Detectar automáticamente (favicon / ícono del app)", "Auto-detect (favicon / app icon)"),
-                            None => tr("Detectar automáticamente (no se encontró)", "Auto-detect (none found)"),
-                        };
-                        let b = ui.button(lbl);
-                        let b = match &detected {
-                            Some(d) => b.on_hover_text(d.to_string_lossy()),
-                            None => b,
-                        };
-                        if b.clicked() {
-                            acts.push(Act::SetIcon(target.clone(), None));
-                        }
-                    }
-                    if ui.button(tr("Sin ícono", "No icon")).clicked() {
-                        acts.push(Act::SetIcon(target.clone(), Some(crate::icons::NONE.into())));
-                    }
-                });
-                ui.add_space(8.0);
-                if ui.button(tr("Cancelar", "Cancel")).clicked() {
-                    close = true;
-                }
-            });
-            if close {
-                self.icon_pick = None;
-            } else if let Some(p) = self.icon_pick.as_mut() {
-                p.1 = robot;
-            }
-        }
-        if let Some(id) = self.cleanup.clone() {
-            let info = self.cfg.find_chat(&id).map(|(p, c)| {
-                let cwd = Self::chat_cwd(p, c);
-                let dirty = git::run(&cwd, &["status", "--porcelain"]).map(|s| !s.trim().is_empty()).unwrap_or(false);
-                (c.name.clone(), c.branch.clone().unwrap_or_default(), dirty)
-            });
-            let merged = self.rt.get(&id).and_then(|r| r.pr.as_ref()).map(|p| p.state == "MERGED").unwrap_or(false);
-            let mut close = info.is_none();
-            if let Some((name, branch, dirty)) = info {
-                egui::Modal::new(egui::Id::new("cleanup")).show(ctx, |ui| {
-                    ui.set_width(440.0);
-                    ui.label(RichText::new(trf!("Limpiar \"{name}\"", "Clean up \"{name}\"")).strong().size(16.0));
-                    ui.add_space(6.0);
-                    ui.label(trf!(
-                        "Se detiene la sesión, se borra el worktree y la rama {branch}, y se quita el chat.",
-                        "Stops the session, deletes the worktree and the branch {branch}, and removes the chat."
-                    ));
-                    if dirty {
-                        ui.label(RichText::new(tr("Ojo: hay cambios sin commit que se van a perder.", "Careful: there are uncommitted changes that will be lost.")).color(NEED));
-                    }
-                    if !merged {
-                        ui.label(RichText::new(tr("El PR no aparece como mergeado.", "The PR does not show as merged.")).small().color(MUTED));
-                    }
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        if ui.button(RichText::new(tr("Eliminar", "Delete")).color(NEED)).clicked() {
-                            acts.push(Act::ConfirmCleanup(id.clone()));
-                            close = true;
-                        }
-                        if ui.button(tr("Cancelar", "Cancel")).clicked() {
-                            close = true;
-                        }
-                    });
-                });
-            }
-            if close {
-                self.cleanup = None;
-            }
-        }
-        let mut nb_create = false;
-        let mut nb_cancel = false;
-        if let Some(nb) = &mut self.new_bot {
-            let m = egui::Modal::new(egui::Id::new("new_bot")).show(ctx, |ui| {
-                ui.set_width(460.0);
-                let title = if nb.editing.is_some() { tr("Editar bot", "Edit bot") } else { tr("Nuevo bot líder", "New lead bot") };
-                ui.label(RichText::new(title).strong().size(16.0));
-                ui.add_space(6.0);
-                ui.label(RichText::new(tr("Nombre", "Name")).small().color(MUTED));
-                ui.add(egui::TextEdit::singleline(&mut nb.name).hint_text("Aceable Bot").desired_width(f32::INFINITY));
-                ui.add_space(6.0);
-                ui.label(RichText::new(tr("Cuenta de Claude con la que trabaja", "Claude account it works with")).small().color(MUTED));
-                ui.horizontal(|ui| {
-                    for a in &self.cfg.accounts {
-                        let t = RichText::new(format!("claude-{}", a.name)).color(acct_color(&a.name));
-                        if ui.radio(nb.account == a.name, t).clicked() {
-                            nb.account = a.name.clone();
-                        }
-                    }
-                });
-                ui.add_space(6.0);
-                ui.label(RichText::new(tr("Proyectos a los que puede delegar (ninguno marcado = todos)", "Projects it can delegate to (none checked = all)")).small().color(MUTED));
-                egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
-                    for g in &self.cfg.groups {
-                        if g.projects.is_empty() {
-                            continue;
-                        }
-                        ui.label(RichText::new(&g.name).small().color(DIM));
-                        for p in &g.projects {
-                            let mut on = nb.projects.contains(&p.path);
-                            if ui.checkbox(&mut on, format!("{}   (claude-{})", p.name, p.account)).changed() {
-                                if on {
-                                    nb.projects.push(p.path.clone());
-                                } else {
-                                    nb.projects.retain(|x| x != &p.path);
-                                }
-                            }
-                        }
-                    }
-                });
-                ui.add_space(6.0);
-                ui.checkbox(&mut nb.worktree, tr("Cada tarea en su propio worktree (rama aparte)", "Each task in its own worktree (separate branch)"));
-                ui.checkbox(&mut nb.approve, tr("Puede responder prompts de permiso", "Can answer permission prompts"));
-                if nb.approve {
-                    ui.label(RichText::new(tr("El bot podrá aceptar comandos en las tareas sin pasar por ti. Sus instrucciones le prohíben aprobar push, merge, deploy o borrados, pero es tu decisión.", "The bot will be able to accept commands in its tasks without going through you. Its instructions forbid approving push, merge, deploy or deletions, but it's your call.")).small().color(RUN));
-                }
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    let ok = if nb.editing.is_some() { tr("Guardar", "Save") } else { tr("Crear bot", "Create bot") };
-                    if ui.button(RichText::new(ok).strong()).clicked() {
-                        nb_create = true;
-                    }
-                    if ui.button(tr("Cancelar", "Cancel")).clicked() {
-                        nb_cancel = true;
-                    }
-                });
-            });
-            if m.should_close() {
-                nb_cancel = true;
-            }
-        }
-        if nb_create {
-            acts.push(Act::CreateBot);
-        } else if nb_cancel {
-            self.new_bot = None;
-        }
-
-        if self.pal {
-            let q = self.pal_q.to_lowercase();
-            let mut res: Vec<(String, String, Act)> = Vec::new();
-            for g in &self.cfg.groups {
-                for p in &g.projects {
-                    if p.name.to_lowercase().contains(&q) {
-                        res.push((trf!("PROYECTO   {}", "PROJECT   {}", p.name), g.name.clone(), Act::SelectProject(p.path.clone())));
-                    }
-                    for c in &p.chats {
-                        if !q.is_empty() && c.name.to_lowercase().contains(&q) {
-                            res.push((format!("CHAT          {}", c.name), p.name.clone(), Act::SelectChat(c.id.clone())));
-                        }
-                    }
-                }
-            }
-            res.truncate(12);
-            let mut pick: Option<usize> = None;
-            let m = egui::Modal::new(egui::Id::new("palette")).show(ctx, |ui| {
-                ui.set_width(520.0);
-                let r = ui.add(egui::TextEdit::singleline(&mut self.pal_q).hint_text(tr("Proyecto o chat...", "Project or chat...")).desired_width(f32::INFINITY));
-                if self.pal_focus {
-                    r.request_focus();
-                    self.pal_focus = false;
-                }
-                if ui.input(|i| i.key_pressed(Key::Enter)) && !res.is_empty() {
-                    pick = Some(0);
-                }
-                ui.add_space(6.0);
-                for (i, (label, sub, _)) in res.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        if ui.selectable_label(i == 0, RichText::new(label)).clicked() {
-                            pick = Some(i);
-                        }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(RichText::new(sub).small().color(DIM));
-                        });
-                    });
-                }
-                if res.is_empty() {
-                    ui.label(RichText::new(tr("Sin resultados", "No results")).color(DIM));
-                }
-            });
-            if let Some(i) = pick {
-                acts.push(res.swap_remove(i).2);
-                self.pal = false;
-            } else if m.should_close() {
-                self.pal = false;
-            }
-        }
-
-        let mut close_rename = false;
-        if let Some((id, buf)) = &mut self.rename {
-            let m = egui::Modal::new(egui::Id::new("rename")).show(ctx, |ui| {
-                ui.set_width(320.0);
-                ui.label(tr("Nombre del chat", "Chat name"));
-                let r = ui.add(egui::TextEdit::singleline(buf).desired_width(f32::INFINITY));
-                r.request_focus();
-                ui.horizontal(|ui| {
-                    if ui.button(tr("Guardar", "Save")).clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
-                        acts.push(Act::Rename(id.clone(), buf.trim().to_string()));
-                        close_rename = true;
-                    }
-                    if ui.button(tr("Cancelar", "Cancel")).clicked() {
-                        close_rename = true;
-                    }
-                });
-            });
-            if m.should_close() {
-                close_rename = true;
-            }
-        }
-        if close_rename {
-            self.rename = None;
-            self.want_focus = true;
-        }
-
-        if self.confirm_revert {
-            let m = egui::Modal::new(egui::Id::new("revert")).show(ctx, |ui| {
-                ui.set_width(380.0);
-                ui.label(RichText::new(tr("¿Revertir todos los cambios de este chat?", "Revert all changes in this chat?")).strong());
-                ui.label(RichText::new(tr("Se descartan los cambios en archivos con seguimiento. No se puede deshacer.", "Changes to tracked files are discarded. This cannot be undone.")).small().color(MUTED));
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button(RichText::new(tr("Revertir", "Revert")).color(NEED)).clicked() {
-                        acts.push(Act::Revert);
-                        self.confirm_revert = false;
-                    }
-                    if ui.button(tr("Cancelar", "Cancel")).clicked() {
-                        self.confirm_revert = false;
-                    }
-                });
-            });
-            if m.should_close() {
-                self.confirm_revert = false;
-            }
-        }
-
-        if self.upd_open {
-            let mut open = true;
-            let upd = self.upd.lock().map(|u| u.clone()).unwrap_or_default();
-            let mut start = false;
-            let mut restart = false;
-            egui::Window::new(tr("Actualizar OteaHub", "Update OteaHub"))
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-                .open(&mut open)
-                .show(ctx, |ui| {
-                    ui.set_width(780.0);
-                    if let Upd::Available(commits) = &upd {
-                        ui.label(RichText::new(trf!("{} commits nuevos en el repo:", "{} new commits in the repo:", commits.len())).color(MUTED));
-                        for c in commits.iter().take(12) {
-                            ui.label(RichText::new(c).small().monospace());
-                        }
-                    }
-                    ui.add_space(8.0);
-                    match &mut self.upd_term {
-                        None => {
-                            ui.label(RichText::new(tr("Se hará git pull, se compilará y se reinstalará la app. Tus chats se retoman solos con --resume al volver a abrir.", "It will git pull, build and reinstall the app. Your chats resume automatically with --resume when it reopens.")).small().color(DIM));
-                            ui.add_space(6.0);
-                            if ui.button(RichText::new(tr("Actualizar ahora", "Update now")).strong()).clicked() {
-                                start = true;
-                            }
-                        }
-                        Some(t) => {
-                            let alive = t.is_alive();
-                            let ok = t.screen_text().contains("OTEAHUB_UPDATE_OK");
-                            ui.allocate_ui(vec2(780.0, 340.0), |ui| {
-                                ui.set_min_size(vec2(780.0, 340.0));
-                                let st = term::Style { size: 12.0, line: 1.1, cursor: term::CursorKind::Bar };
-                                t.ui(ui, &st, vec![], false);
-                            });
-                            ui.add_space(6.0);
-                            if alive {
-                                ui.label(RichText::new(tr("Actualizando... (la compilación tarda un par de minutos)", "Updating... (the build takes a couple of minutes)")).small().color(RUN));
-                            } else if ok {
-                                let live = self.rt.values().filter(|r| r.term.as_ref().map(|t| t.is_alive()).unwrap_or(false)).count();
-                                if live == 0 {
-                                    ui.label(RichText::new(tr("Listo. Reiniciando...", "Done. Restarting...")).color(OK));
-                                    restart = true;
-                                } else {
-                                    ui.label(
-                                        RichText::new(trf!("Listo. Tienes {live} sesiones abiertas: se retoman solas al reiniciar.", "Done. You have {live} open sessions: they resume on restart.")).color(OK),
-                                    );
-                                    if ui.button(RichText::new(tr("Reiniciar OteaHub", "Restart OteaHub")).strong()).clicked() {
-                                        restart = true;
-                                    }
-                                }
-                            } else {
-                                ui.label(RichText::new(tr("La actualización falló. Revisa la salida de arriba.", "The update failed. Check the output above.")).color(NEED));
-                            }
-                        }
-                    }
-                });
-            if start {
-                self.start_update(ctx);
-            }
-            if restart {
-                self.cfg.save();
-                self.rt.clear();
-                updater::relaunch();
-            }
-            if !open {
-                self.upd_open = false;
-                if self.upd_term.as_ref().map(|t| !t.is_alive()).unwrap_or(false) {
-                    self.upd_term = None;
-                }
-            }
-        }
-
-        if self.gh_open {
-            let mut open = true;
-            let cur = self.current_gh();
-            egui::Window::new(tr("Cuenta de GitHub activa", "Active GitHub account"))
-                .anchor(Align2::RIGHT_BOTTOM, [-12.0, -34.0])
-                .collapsible(false)
-                .resizable(false)
-                .open(&mut open)
-                .show(ctx, |ui| {
-                    ui.set_width(380.0);
-                    if self.gh_hosts.is_empty() {
-                        ui.label(RichText::new(tr("No encontré hosts de GitHub en ~/.ssh/config", "No GitHub hosts found in ~/.ssh/config")).color(MUTED));
-                    }
-                    for h in &self.gh_hosts {
-                        let on = cur.as_deref() == Some(h.alias.as_str());
-                        ui.horizontal(|ui| {
-                            if ui.radio(on, RichText::new(h.label()).strong()).clicked() {
-                                acts.push(Act::SetGh(h.alias.clone()));
-                            }
-                            ui.label(RichText::new(&h.alias).small().monospace().color(MUTED));
-                        });
-                        ui.label(RichText::new(format!("      {}", h.key)).small().monospace().color(DIM));
-                    }
-                    ui.separator();
-                    let proj = self.project.as_ref().and_then(|p| self.cfg.project(p)).map(|p| p.name.clone());
-                    ui.label(
-                        RichText::new(match proj {
-                            Some(n) => trf!("Al elegir, se aplica git config core.sshCommand en {n}", "Choosing one sets git config core.sshCommand in {n}"),
-                            None => tr("Elige un proyecto para aplicarla en su repo", "Pick a project to apply it to its repo").into(),
-                        })
-                        .small()
-                        .color(MUTED),
-                    );
-                    if ui.small_button(tr("↻ Releer ~/.ssh/config", "↻ Reload ~/.ssh/config")).clicked() {
-                        self.gh_hosts = ssh::github_hosts();
-                    }
-                });
-            if !open {
-                self.gh_open = false;
-            }
-        }
-    }
 }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        crate::kit::track_focus(ctx);
         let mut acts = Vec::new();
         self.shortcuts(ctx, &mut acts);
         self.grab_term_input(ctx);
@@ -3688,7 +1967,6 @@ impl eframe::App for App {
         self.pr_poll(ctx);
         self.process_inbox(ctx);
         self.write_bot_status();
-        self.top_bar(ctx, &mut acts);
         self.status_bar(ctx);
         self.sidebar(ctx, &mut acts);
         self.central(ctx, &mut acts);
@@ -3720,7 +1998,7 @@ fn notify_rich(title: &str, msg: &str, image: Option<&Path>) {
         if let Some(tn) = terminal_notifier() {
             let mut cmd = std::process::Command::new(tn);
             let group = format!("oteahub-{title}");
-            cmd.args(["-title", "OteaHub", "-subtitle", title, "-message", msg, "-group", group.as_str()]);
+            cmd.args(["-title", "OTEA HUB", "-subtitle", title, "-message", msg, "-group", group.as_str()]);
             if let Some(img) = image {
                 let img = img.to_string_lossy().to_string();
                 cmd.args(["-contentImage", img.as_str()]);
@@ -3731,7 +2009,7 @@ fn notify_rich(title: &str, msg: &str, image: Option<&Path>) {
         }
         let q = |s: &str| s.replace('\\', "").replace('"', "'");
         let _ = std::process::Command::new("osascript")
-            .args(["-e", &format!("display notification \"{}\" with title \"OteaHub\" subtitle \"{}\"", q(msg), q(title))])
+            .args(["-e", &format!("display notification \"{}\" with title \"OTEA HUB\" subtitle \"{}\"", q(msg), q(title))])
             .spawn();
     }
     #[cfg(not(target_os = "macos"))]
@@ -3746,7 +2024,7 @@ fn notify(msg: &str) {
     {
         let m = msg.replace('"', "'");
         let _ = std::process::Command::new("osascript")
-            .args(["-e", &format!("display notification \"{m}\" with title \"OteaHub\"")])
+            .args(["-e", &format!("display notification \"{m}\" with title \"OTEA HUB\"")])
             .spawn();
     }
     #[cfg(not(target_os = "macos"))]
@@ -3830,10 +2108,8 @@ fn setup_fonts(ctx: &egui::Context, wanted: &str) -> String {
         "tony-sym".into(),
         std::sync::Arc::new(egui::FontData::from_static(include_bytes!("../assets/TonySymbols.ttf"))),
     );
-    for (name, path) in [("symbols", "/System/Library/Fonts/Apple Symbols.ttf"), ("sfns", "/System/Library/Fonts/SFNS.ttf")] {
-        if let Ok(bytes) = std::fs::read(path) {
-            fonts.font_data.insert(name.into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
-        }
+    if let Ok(bytes) = std::fs::read("/System/Library/Fonts/Apple Symbols.ttf") {
+        fonts.font_data.insert("symbols".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
     }
     let has = |n: &str, f: &egui::FontDefinitions| f.font_data.contains_key(n);
     // Cadena de respaldo común
@@ -3856,45 +2132,20 @@ fn setup_fonts(ctx: &egui::Context, wanted: &str) -> String {
     fonts.families.insert(egui::FontFamily::Name("tc-bold".into()), fam(styles[1].clone().or(mono_main.clone())));
     fonts.families.insert(egui::FontFamily::Name("tc-italic".into()), fam(styles[2].clone().or(mono_main.clone())));
     fonts.families.insert(egui::FontFamily::Name("tc-bolditalic".into()), fam(styles[3].clone().or(mono_main.clone())));
-    // Interfaz: SF (si existe) + respaldo
-    let prop = fonts.families.entry(egui::FontFamily::Proportional).or_default();
-    let mut pv: Vec<String> = Vec::new();
-    if std::path::Path::new("/System/Library/Fonts/SFNS.ttf").exists() {
-        pv.push("sfns".into());
+    // Interfaz: Inter en tres pesos (la del diseño), incrustada y solo con los caracteres que se usan.
+    let base: Vec<String> = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
+    for (name, bytes, family) in [
+        ("inter", include_bytes!("../assets/Inter-Regular.otf").as_slice(), egui::FontFamily::Proportional),
+        ("inter-medium", include_bytes!("../assets/Inter-Medium.otf").as_slice(), egui::FontFamily::Name("ui-medium".into())),
+        ("inter-semibold", include_bytes!("../assets/Inter-SemiBold.otf").as_slice(), egui::FontFamily::Name("ui-bold".into())),
+    ] {
+        fonts.font_data.insert(name.into(), std::sync::Arc::new(egui::FontData::from_static(bytes)));
+        let mut v: Vec<String> = vec![name.into(), "tony-sym".into(), "tony-sym-mono".into()];
+        v.extend(base.iter().cloned());
+        fonts.families.insert(family, v);
     }
-    pv.extend(prop.iter().cloned());
-    for extra in ["tony-sym", "tony-sym-mono"] {
-        if !pv.iter().any(|x| x == extra) {
-            let at = pv.iter().position(|n| n == "Ubuntu-Light").map(|i| i + 1).unwrap_or(pv.len());
-            pv.insert(at, extra.into());
-        }
-    }
-    fonts.families.insert(egui::FontFamily::Proportional, pv);
     ctx.set_fonts(fonts);
     chosen
-}
-
-fn setup_style(ctx: &egui::Context) {
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = PANEL;
-    v.window_fill = PANEL;
-    v.extreme_bg_color = FIELD;
-    v.faint_bg_color = HEAD;
-    v.window_stroke = egui::Stroke::new(1.0_f32, LINE);
-    v.selection.bg_fill = SEL;
-    v.selection.stroke = egui::Stroke::new(1.0_f32, TEXT);
-    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, LINE);
-    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(0x1E, 0x20, 0x24);
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x26, 0x29, 0x2F);
-    v.widgets.active.weak_bg_fill = SEL;
-    v.override_text_color = None;
-    ctx.set_visuals(v);
-    ctx.style_mut(|s| {
-        s.spacing.item_spacing = vec2(6.0, 4.0);
-        s.spacing.button_padding = vec2(8.0, 3.0);
-        // Borde de los paneles más fácil de agarrar para redimensionar.
-        s.interaction.resize_grab_radius_side = 8.0;
-    });
 }
 
 /// Recorta un texto a `n` caracteres con "…".

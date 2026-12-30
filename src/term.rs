@@ -55,7 +55,7 @@ pub fn bg() -> Color32 {
     hex(theme().bg)
 }
 
-fn fg() -> Color32 {
+pub fn fg() -> Color32 {
     hex(theme().fg)
 }
 
@@ -72,6 +72,8 @@ pub struct Style {
     pub size: f32,
     pub line: f32,
     pub cursor: CursorKind,
+    /// Margen interior.
+    pub pad: f32,
 }
 
 fn family(bold: bool, italic: bool) -> egui::FontFamily {
@@ -617,7 +619,7 @@ impl Term {
         });
         let rh = (text_h * style.line).round();
         let y_off = ((rh - text_h) / 2.0).floor();
-        let pad = 12.0;
+        let pad = style.pad;
         let cols = (((rect.width() - pad * 2.0) / cw).floor() as u16).max(20);
         let rows = (((rect.height() - pad * 2.0) / rh).floor() as u16).max(5);
         self.resize(rows, cols);
@@ -730,7 +732,6 @@ impl Term {
 
         let painter = ui.painter_at(rect);
         let bgc = bg();
-        painter.rect_filled(rect, 0.0, bgc);
         let sel = self.sel.map(|(a, b)| if a <= b { (a, b) } else { (b, a) });
         let Ok(p) = self.parser.lock() else { return resp };
         let s = p.screen();
@@ -849,10 +850,10 @@ impl Term {
         }
         if let Some(b) = badge {
             let pos = rect.right_top() + vec2(-12.0, 8.0);
-            let g = painter.layout_no_wrap(b, FontId::proportional(11.5), Color32::from_gray(220));
-            let br = Rect::from_min_size(pos - vec2(g.size().x, 0.0), g.size()).expand2(vec2(8.0, 4.0));
-            painter.rect_filled(br, 6.0, Color32::from_rgb(0x23, 0x26, 0x2C));
-            painter.galley(br.min + vec2(8.0, 4.0), g, Color32::from_gray(220));
+            let g = painter.layout_no_wrap(b, FontId::proportional(crate::theme::TEXT_META), crate::theme::t().text);
+            let br = Rect::from_min_size(pos - vec2(g.size().x, 0.0), g.size()).expand2(vec2(8.0, 5.0));
+            painter.rect_filled(br, crate::theme::R_ROW, crate::theme::t().overlay);
+            painter.galley(br.min + vec2(8.0, 5.0), g, Color32::WHITE);
         }
         resp
     }

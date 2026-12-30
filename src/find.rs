@@ -238,6 +238,7 @@ impl Find {
 
     /// Dibuja el panel. Devuelve true si hay que cerrarlo.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> bool {
+        let th = crate::theme::t();
         let mut close = false;
         // Ancho fijo tomado del panel: nada adentro puede ensancharlo (evita que crezca solo).
         let w = ui.available_width();
@@ -246,15 +247,11 @@ impl Find {
         self.update_hits();
         let q = self.query.trim().to_string();
         ui.horizontal(|ui| {
-            let te = ui.add(
-                egui::TextEdit::singleline(&mut self.query)
-                    .hint_text(tr("Buscar en la conversación", "Search the conversation"))
-                    .desired_width(w - 56.0),
-            );
+            let te = crate::kit::field(ui, &mut self.query, tr("Buscar en la conversación", "Search the conversation"), w - 36.0);
             if std::mem::take(&mut self.focus) {
                 te.request_focus();
             }
-            if ui.small_button("✕").on_hover_text("Esc").clicked() {
+            if crate::kit::ib(&crate::kit::glyphs::CERRAR).show(ui).on_hover_text("Esc").clicked() {
                 close = true;
             }
         });
@@ -264,10 +261,11 @@ impl Find {
         } else if self.hits.is_empty() {
             format!("{} · {src}", tr("Sin resultados", "No results"))
         } else {
-            format!("{} {} · {src}", self.hits.len(), tr("resultados", "results"))
+            format!("{} {} · {src}", self.hits.len(), if self.hits.len() == 1 { tr("resultado", "result") } else { tr("resultados", "results") })
         };
-        ui.label(RichText::new(info).small().color(Color32::from_rgb(0x8B, 0x92, 0x9C)));
-        ui.separator();
+        ui.add_space(8.0);
+        ui.label(RichText::new(info).small().color(th.text_3));
+        ui.add_space(8.0);
         let font = FontId::proportional(13.0);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
@@ -275,12 +273,12 @@ impl Find {
                 let e = &self.entries[i];
                 let is_open = self.open == Some(n);
                 let fr = egui::Frame::new()
-                    .fill(if is_open { Color32::from_rgb(0x22, 0x25, 0x2B) } else { Color32::from_rgb(0x1A, 0x1C, 0x20) })
-                    .corner_radius(5.0)
-                    .inner_margin(egui::Margin::symmetric(8, 6))
+                    .fill(if is_open { th.selected } else { th.hover })
+                    .corner_radius(crate::theme::R_RESULT)
+                    .inner_margin(egui::Margin::symmetric(10, 8))
                     .show(ui, |ui| {
                         ui.set_width(inner);
-                        ui.label(RichText::new(e.kind.label()).small().strong().color(e.kind.color()));
+                        ui.label(RichText::new(e.kind.label()).font(crate::kit::font(crate::theme::TEXT_META, crate::kit::W::B)).color(e.kind.color()));
                         if is_open {
                             // Mensaje completo: con contexto (terminal) y todos los resultados marcados.
                             let text = if self.from_transcript {
@@ -291,17 +289,17 @@ impl Find {
                                 self.entries[a..b].iter().map(|x| x.text.as_str()).collect::<Vec<_>>().join("\n")
                             };
                             let shown = cut(&text, 20_000);
-                            ui.add(egui::Label::new(highlighted(&shown, &q, FontId::monospace(12.5), Color32::from_rgb(0xD8, 0xDB, 0xE0))).selectable(true));
+                            ui.add(egui::Label::new(highlighted(&shown, &q, FontId::monospace(12.5), th.text)).selectable(true));
                             ui.horizontal(|ui| {
-                                if ui.small_button(tr("Copiar", "Copy")).clicked() {
+                                if crate::kit::btn(tr("Copiar", "Copy")).small().show(ui).clicked() {
                                     ui.ctx().copy_text(text.clone());
                                 }
-                                if ui.small_button(tr("Cerrar", "Collapse")).clicked() {
+                                if crate::kit::btn(tr("Cerrar", "Collapse")).small().show(ui).clicked() {
                                     self.open = None;
                                 }
                             });
                         } else {
-                            ui.add(egui::Label::new(highlighted(&snippet(&e.text, &q), &q, font.clone(), Color32::from_rgb(0xC8, 0xCC, 0xD2))).selectable(false));
+                            ui.add(egui::Label::new(highlighted(&snippet(&e.text, &q), &q, font.clone(), th.text_2)).selectable(false));
                         }
                     });
                 if !is_open {

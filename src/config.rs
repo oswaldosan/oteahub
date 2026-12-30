@@ -180,8 +180,11 @@ fn d_auto() -> String {
 fn d_size() -> f32 {
     14.0
 }
+/// Con 14 pt da renglones de 20 pt, como en el diseño.
+pub const LINE: f32 = 1.23;
+
 fn d_line() -> f32 {
-    1.15
+    LINE
 }
 fn d_cursor() -> String {
     "bar".into()

@@ -9,13 +9,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/oteahub"
 
-ICONSET="$(mktemp -d)/oteahub.iconset"
-mkdir -p "$ICONSET"
-for s in 16 32 128 256 512; do
-  sips -z $s $s assets/icon.png --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
-  d=$((s*2)); sips -z $d $d assets/icon.png --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
-done
-iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/oteahub.icns" || true
+cp assets/oteahub.icns "$APP/Contents/Resources/oteahub.icns"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -31,7 +25,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSMicrophoneUsageDescription</key><string>OteaHub usa el micrófono para que Claude Code transcriba lo que dictas (/voice).</string>
+  <key>NSMicrophoneUsageDescription</key><string>OTEA HUB usa el micrófono para que Claude Code transcriba lo que dictas (/voice).</string>
 </dict>
 </plist>
 PLIST

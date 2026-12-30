@@ -4,16 +4,19 @@ mod i18n;
 mod daemon;
 mod find;
 mod icons;
+mod kit;
 mod idle;
 mod log;
 mod app;
 mod bots;
 mod bridge;
 mod claude;
+mod code;
 mod config;
 mod git;
 mod ssh;
 mod term;
+mod theme;
 mod updater;
 mod voice;
 #[cfg(test)]
@@ -38,7 +41,7 @@ fn main() -> eframe::Result<()> {
     }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("OteaHub")
+            .with_title("OTEA HUB")
             .with_inner_size([1320.0, 840.0])
             .with_min_inner_size([900.0, 560.0]),
         ..Default::default()
