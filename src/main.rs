@@ -42,6 +42,8 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("OTEA HUB")
+            // Vacío a propósito: sin esto eframe pone el ícono de egui en el Dock en lugar del de OteaHub.app.
+            .with_icon(egui::IconData::default())
             .with_inner_size([1320.0, 840.0])
             .with_min_inner_size([900.0, 560.0]),
         ..Default::default()
