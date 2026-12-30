@@ -25,6 +25,7 @@ pub const KILL: u8 = 5;
 pub const LIST: u8 = 6;
 pub const HELLO: u8 = 7;
 pub const SHUTDOWN: u8 = 8;
+pub const PIDS: u8 = 9;
 // daemon -> cliente
 pub const OK: u8 = 10;
 pub const OUTPUT: u8 = 11;
@@ -33,9 +34,10 @@ pub const ERR: u8 = 13;
 pub const LIST_R: u8 = 14;
 pub const BACKLOG: u8 = 15;
 pub const HELLO_R: u8 = 16;
+pub const PIDS_R: u8 = 17;
 
 /// Versión del protocolo. Si cambia, un daemon viejo sin sesiones se reemplaza.
-pub const PROTO: &str = "1";
+pub const PROTO: &str = "2";
 const BACKLOG_CAP: usize = 1_500_000;
 
 pub fn sock_path() -> PathBuf {
@@ -94,6 +96,7 @@ struct Session {
     /// Salida reciente (para repintar al reconectarse) y suscriptores, bajo el mismo candado.
     out: Mutex<(VecDeque<u8>, Vec<UnixStream>)>,
     alive: AtomicBool,
+    pid: Option<u32>,
 }
 
 #[cfg(unix)]
@@ -168,6 +171,13 @@ fn handle(mut s: UnixStream) {
                     .map(|m| m.iter().filter(|(_, v)| v.alive.load(Ordering::SeqCst)).map(|(k, _)| k.clone()).collect())
                     .unwrap_or_default();
                 let _ = write_frame(&mut s, LIST_R, serde_json::to_string(&keys).unwrap_or_default().as_bytes());
+            }
+            PIDS => {
+                let pids: HashMap<String, u32> = sessions()
+                    .lock()
+                    .map(|m| m.iter().filter_map(|(k, v)| v.pid.map(|p| (k.clone(), p))).collect())
+                    .unwrap_or_default();
+                let _ = write_frame(&mut s, PIDS_R, serde_json::to_string(&pids).unwrap_or_default().as_bytes());
             }
             SHUTDOWN => {
                 if sessions().lock().map(|m| m.is_empty()).unwrap_or(false) {
@@ -246,10 +256,11 @@ fn handle(mut s: UnixStream) {
 
 #[cfg(unix)]
 fn kill_session(key: &str, s: &Arc<Session>) {
+    // Primero deja de contar como viva: si se reabre enseguida, no se reconecta a la que se cierra.
+    s.alive.store(false, Ordering::SeqCst);
     if let Ok(mut c) = s.child.lock() {
         let _ = c.kill();
     }
-    s.alive.store(false, Ordering::SeqCst);
     if let Ok(mut m) = sessions().lock() {
         if m.get(key).map(|x| Arc::ptr_eq(x, s)).unwrap_or(false) {
             m.remove(key);
@@ -284,6 +295,7 @@ fn create(req: &SpawnReq) -> Result<Arc<Session>, String> {
         cmd.env(k, v);
     }
     let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
+    let pid = child.process_id();
     drop(pair.slave);
     let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
     let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
@@ -293,6 +305,7 @@ fn create(req: &SpawnReq) -> Result<Arc<Session>, String> {
         child: Mutex::new(child),
         out: Mutex::new((VecDeque::new(), Vec::new())),
         alive: AtomicBool::new(true),
+        pid,
     });
     if let Ok(mut m) = sessions().lock() {
         m.insert(req.key.clone(), sess.clone());
@@ -396,13 +409,36 @@ pub fn ensure_fresh() {
     }
     if let Some(d) = ask(HELLO, b"", HELLO_R) {
         if let Ok(h) = serde_json::from_slice::<Hello>(&d) {
+            OLD.store(h.proto != PROTO, Ordering::SeqCst);
             if h.proto != PROTO && h.sessions == 0 {
                 log(format!("daemon con protocolo {} lo reemplazo por {}", h.proto, PROTO));
                 let _ = ask(SHUTDOWN, b"", 255);
                 std::thread::sleep(Duration::from_millis(200));
+                OLD.store(false, Ordering::SeqCst);
+                SPAWNED.store(false, Ordering::SeqCst);
             }
         }
     }
+}
+
+/// El daemon que corre es de una versión anterior (se quedó por tener sesiones vivas).
+static OLD: AtomicBool = AtomicBool::new(false);
+
+/// Antes de abrir una sesión: si el daemon viejo ya se quedó sin sesiones, lo cambia por el nuevo.
+#[cfg(unix)]
+pub fn replace_if_old() {
+    if OLD.load(Ordering::SeqCst) {
+        ensure_fresh();
+    }
+}
+
+/// Pid de cada sesión. None si no hay daemon o es de una versión que no lo informa.
+#[cfg(unix)]
+pub fn pids() -> Option<HashMap<String, u32>> {
+    if OLD.load(Ordering::SeqCst) || std::env::var("TONYCODE_NO_DAEMON").is_ok() {
+        return None;
+    }
+    ask(PIDS, b"", PIDS_R).and_then(|d| serde_json::from_slice(&d).ok())
 }
 
 /// Sesiones vivas en el daemon (sin arrancarlo si no existe).
@@ -425,6 +461,10 @@ pub fn run() -> i32 {
 }
 #[cfg(not(unix))]
 pub fn ensure_fresh() {}
+#[cfg(not(unix))]
+pub fn pids() -> Option<HashMap<String, u32>> {
+    None
+}
 #[cfg(not(unix))]
 pub fn list() -> Vec<String> {
     vec![]

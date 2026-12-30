@@ -6,7 +6,7 @@ use egui::{Color32, Event, FontId, Key, Modifiers, Rect, Sense, pos2, vec2};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::io::{Read, Write};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -124,6 +124,27 @@ struct LocalPty {
     child: Box<dyn Child + Send + Sync>,
 }
 
+/// Líneas de historial por terminal. Cada celda ocupa 32 bytes: 2000 líneas de 180 columnas son ~11 MB.
+const SCROLLBACK: usize = 2000;
+
+/// Avisos de una terminal hacia la interfaz.
+#[derive(Clone, Default)]
+struct Signals {
+    /// Se está dibujando ahora mismo. Las escondidas no piden redibujar la ventana.
+    visible: Arc<AtomicBool>,
+    /// Sube con cada salida: permite no releer una pantalla que no cambió.
+    changes: Arc<AtomicU64>,
+}
+
+impl Signals {
+    fn output(&self, ctx: &egui::Context) {
+        self.changes.fetch_add(1, Ordering::SeqCst);
+        if self.visible.load(Ordering::SeqCst) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(12));
+        }
+    }
+}
+
 /// Último tamaño usado: las sesiones que se reconectan arrancan con él.
 static LAST_SIZE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new((40 << 16) | 120);
 
@@ -154,6 +175,13 @@ pub struct Term {
     want_copy: bool,
     /// Archivo que se pidió abrir con Cmd+clic (la app lo abre en el editor).
     pub clicked_link: Option<std::path::PathBuf>,
+    signals: Signals,
+    /// Última vez que se le escribió algo (None = nunca en esta ejecución).
+    pub last_input: Option<Instant>,
+    /// Hay texto escrito sin enviar: no se puede cerrar sin perderlo.
+    pub draft: bool,
+    /// (cambios vistos, pide permiso)
+    needs: (u64, bool),
 }
 
 impl Drop for Term {
@@ -161,6 +189,13 @@ impl Drop for Term {
         // Local: la sesión muere con la ventana. Daemon: sigue viva en segundo plano.
         if let Some(l) = &mut self.local {
             let _ = l.child.kill();
+        }
+        // Despierta al hilo lector para que termine y suelte su copia del historial.
+        #[cfg(unix)]
+        if let Ok(s) = self.sink.lock() {
+            if let Sink::Remote(st) = &*s {
+                let _ = st.shutdown(std::net::Shutdown::Read);
+            }
         }
     }
 }
@@ -213,6 +248,8 @@ impl Term {
         ctx: egui::Context,
     ) -> Result<Self, String> {
         #[cfg(unix)]
+        crate::daemon::replace_if_old();
+        #[cfg(unix)]
         if let Some(s) = crate::daemon::connect() {
             let (rows, cols) = last_size();
             let req = crate::daemon::SpawnReq {
@@ -254,13 +291,15 @@ impl Term {
         let reattached = d == b"existed";
         let _ = s.set_read_timeout(None);
         let (rows, cols) = last_size();
-        let parser = Arc::new(Mutex::new(vt100::Parser::new_with_callbacks(nz(rows), nz(cols), 5000, Cb { bell: false })));
+        let parser = Arc::new(Mutex::new(vt100::Parser::new_with_callbacks(nz(rows), nz(cols), SCROLLBACK, Cb { bell: false })));
         let mut reader = s.try_clone().map_err(|e| e.to_string())?;
         let sink = Arc::new(Mutex::new(Sink::Remote(s)));
         let alive = Arc::new(AtomicBool::new(true));
-        let last = Arc::new(Mutex::new(Instant::now()));
+        // Al reconectarse no cuenta como salida reciente: si no, cada chat parecería haber terminado recién.
+        let last = Arc::new(Mutex::new(if reattached { Instant::now() - std::time::Duration::from_secs(5) } else { Instant::now() }));
+        let signals = Signals::default();
         {
-            let (parser, sink, alive, last) = (parser.clone(), sink.clone(), alive.clone(), last.clone());
+            let (parser, sink, alive, last, signals) = (parser.clone(), sink.clone(), alive.clone(), last.clone(), signals.clone());
             std::thread::spawn(move || {
                 while let Ok((t, d)) = read_frame(&mut reader) {
                     match t {
@@ -269,7 +308,7 @@ impl Term {
                             if let Ok(mut p) = parser.lock() {
                                 p.process(&d);
                             }
-                            ctx.request_repaint();
+                            signals.output(&ctx);
                         }
                         OUTPUT => {
                             if let Ok(mut p) = parser.lock() {
@@ -279,7 +318,7 @@ impl Term {
                             if let Ok(mut l) = last.lock() {
                                 *l = Instant::now();
                             }
-                            ctx.request_repaint();
+                            signals.output(&ctx);
                         }
                         EXITED => break,
                         _ => {}
@@ -289,7 +328,7 @@ impl Term {
                 ctx.request_repaint();
             });
         }
-        Ok(Self::make(parser, sink, None, alive, last, reattached, cwd, (rows, cols)))
+        Ok(Self::make(parser, sink, None, alive, last, signals, reattached, cwd, (rows, cols)))
     }
 
     pub fn spawn_local(program: &str, args: &[String], cwd: &Path, env: &[(String, String)], ctx: egui::Context) -> Result<Self, String> {
@@ -309,12 +348,13 @@ impl Term {
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
         let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
-        let parser = Arc::new(Mutex::new(vt100::Parser::new_with_callbacks(nz(rows), nz(cols), 5000, Cb { bell: false })));
+        let parser = Arc::new(Mutex::new(vt100::Parser::new_with_callbacks(nz(rows), nz(cols), SCROLLBACK, Cb { bell: false })));
         let sink = Arc::new(Mutex::new(Sink::Local(writer)));
         let alive = Arc::new(AtomicBool::new(true));
         let last = Arc::new(Mutex::new(Instant::now()));
+        let signals = Signals::default();
         {
-            let (parser, sink, alive, last) = (parser.clone(), sink.clone(), alive.clone(), last.clone());
+            let (parser, sink, alive, last, signals) = (parser.clone(), sink.clone(), alive.clone(), last.clone(), signals.clone());
             std::thread::spawn(move || {
                 let mut buf = [0u8; 16384];
                 loop {
@@ -328,7 +368,7 @@ impl Term {
                             if let Ok(mut l) = last.lock() {
                                 *l = Instant::now();
                             }
-                            ctx.request_repaint();
+                            signals.output(&ctx);
                         }
                     }
                 }
@@ -337,7 +377,7 @@ impl Term {
             });
         }
         let local = Some(LocalPty { master: pair.master, child });
-        Ok(Self::make(parser, sink, local, alive, last, false, cwd, (rows, cols)))
+        Ok(Self::make(parser, sink, local, alive, last, signals, false, cwd, (rows, cols)))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -347,6 +387,7 @@ impl Term {
         local: Option<LocalPty>,
         alive: Arc<AtomicBool>,
         last_output: Arc<Mutex<Instant>>,
+        signals: Signals,
         reattached: bool,
         cwd: &Path,
         size: (u16, u16),
@@ -368,7 +409,36 @@ impl Term {
             last_cursor: None,
             want_copy: false,
             clicked_link: None,
+            signals,
+            last_input: None,
+            draft: false,
+            needs: (u64::MAX, false),
         }
+    }
+
+    /// Se llama al empezar cada frame; `ui` la vuelve a marcar visible si se dibuja.
+    pub fn set_hidden(&self) {
+        self.signals.visible.store(false, Ordering::SeqCst);
+    }
+
+    /// Pid del programa cuando la PTY es local (con daemon, el pid lo sabe el daemon).
+    pub fn local_pid(&self) -> Option<u32> {
+        self.local.as_ref().and_then(|l| l.child.process_id())
+    }
+
+    /// La pantalla muestra una pregunta de permiso. Solo relee la pantalla si cambió.
+    pub fn needs_answer(&mut self) -> bool {
+        let n = self.signals.changes.load(Ordering::SeqCst);
+        if self.needs.0 != n {
+            let text = self.screen_text();
+            self.needs = (n, ["Do you want", "Would you like to proceed", "❯ 1. Yes"].iter().any(|p| text.contains(p)));
+        }
+        self.needs.1
+    }
+
+    /// Listo para recibir texto: el programa ya arrancó y activó el pegado.
+    pub fn ready(&self) -> bool {
+        self.idle_secs() > 0.8 && self.parser.lock().map(|p| p.screen().bracketed_paste()).unwrap_or(false)
     }
 
     pub fn is_daemon(&self) -> bool {
@@ -384,6 +454,8 @@ impl Term {
     }
 
     pub fn write(&mut self, bytes: &[u8]) {
+        self.last_input = Some(Instant::now());
+        self.draft |= bytes == b"\x16";
         if let Ok(mut s) = self.sink.lock() {
             s.input(bytes);
         }
@@ -400,6 +472,7 @@ impl Term {
         } else {
             out.extend_from_slice(t.replace("\r\n", "\r").replace('\n', "\r").as_bytes());
         }
+        self.draft = true;
         self.write(&out);
     }
 
@@ -527,6 +600,7 @@ impl Term {
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, style: &Style, input: Vec<Event>, focused: bool) -> egui::Response {
+        self.signals.visible.store(true, Ordering::SeqCst);
         // Nunca más ancha/alta que el área visible, aunque algo haya ensanchado el panel.
         let rect = ui.available_rect_before_wrap().intersect(ui.clip_rect());
         ui.allocate_rect(rect, Sense::hover());
@@ -845,11 +919,28 @@ impl Term {
         }
         if !out.is_empty() {
             self.sel = None;
+            self.draft = draft_after(self.draft, &out);
             if let Ok(mut p) = self.parser.lock() {
                 p.screen_mut().set_scrollback(0);
             }
             self.write(&out);
         }
+    }
+}
+
+/// ¿Queda texto sin enviar después de estas teclas? Enter o Ctrl+C lo limpian; las flechas,
+/// Escape y los espacios solos no cuentan como texto. Shift+Enter (ESC + CR) no envía.
+pub fn draft_after(before: bool, bytes: &[u8]) -> bool {
+    // Ctrl+V adjunta la imagen del portapapeles.
+    if bytes == b"\x1b\r" || bytes == b"\x16" {
+        return true;
+    }
+    if bytes.first() == Some(&0x1b) && !bytes.starts_with(b"\x1b[200~") {
+        return before;
+    }
+    match bytes.iter().rposition(|b| *b == b'\r' || *b == 3) {
+        Some(i) => bytes[i + 1..].iter().any(|b| *b > b' ' && *b != 0x7f),
+        None => before || bytes.iter().any(|b| *b > b' ' && *b != 0x7f),
     }
 }
 

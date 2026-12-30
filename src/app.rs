@@ -3,12 +3,15 @@ use crate::term::{self, Term};
 use crate::i18n::tr;
 use crate::trf;
 use crate::updater::{self, Upd};
-use crate::{bots, claude, git, ssh, voice};
+use crate::{bots, claude, git, idle, ssh, voice};
 use std::sync::{Arc, Mutex};
 use egui::{Align, Align2, Color32, Frame, Key, Layout, Margin, Modifiers, RichText, Sense, vec2};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+/// Clave de la terminal rápida en el daemon.
+const QUICK: &str = "tonycode-quick-terminal";
 
 const PANEL: Color32 = Color32::from_rgb(0x16, 0x17, 0x1A);
 const HEAD: Color32 = Color32::from_rgb(0x11, 0x12, 0x14);
@@ -40,6 +43,8 @@ enum St {
     Running,
     Needs,
     Exited,
+    /// Cerrada por inactividad: al abrirla se retoma la conversación.
+    Sleep,
 }
 
 #[derive(Default)]
@@ -59,6 +64,10 @@ struct ChatRt {
     pr: Option<git::Pr>,
     pr_at: Option<Instant>,
     pr_busy: bool,
+    /// Última vez que estuvo en pantalla.
+    viewed: Option<Instant>,
+    /// Últimas líneas antes de cerrarse por inactividad (las siguen viendo los bots).
+    snap: Vec<String>,
 }
 
 impl ChatRt {
@@ -108,13 +117,24 @@ fn dot(ui: &mut egui::Ui, c: Color32) {
     ui.painter().circle_filled(r.center(), 3.5, c);
 }
 
+/// Punto de estado de un chat. En reposo es un anillo vacío.
+fn st_dot(ui: &mut egui::Ui, st: St, review: bool) {
+    if st == St::Sleep && !review {
+        let (r, resp) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
+        ui.painter().circle_stroke(r.center(), 3.0, egui::Stroke::new(1.2_f32, DIM));
+        resp.on_hover_text(tr("En reposo: se cerró por inactividad y se retoma al abrirlo", "Asleep: closed after inactivity, resumes when opened"));
+    } else {
+        dot(ui, st_color(st, review));
+    }
+}
+
 fn st_color(st: St, review: bool) -> Color32 {
     match st {
         St::Needs => NEED,
         _ if review => OK,
         St::Running => RUN,
         St::Idle => Color32::from_gray(120),
-        St::Off | St::Exited => DIM,
+        St::Off | St::Exited | St::Sleep => DIM,
     }
 }
 
@@ -185,6 +205,8 @@ enum Act {
     ToggleBotApprove(String),
     RestartBot(String),
     DeleteBot(String),
+    SetIdle(u32),
+    SleepNow,
 }
 
 #[derive(Clone, PartialEq)]
@@ -270,6 +292,11 @@ pub struct App {
     speaking: Option<std::process::Child>,
     voices_cache: Option<(String, Vec<(String, String)>)>,
     last_events: Instant,
+    /// Cierre por inactividad: última revisión y resultado de la que corre en segundo plano.
+    last_idle: Instant,
+    idle_check: Arc<Mutex<idle::Check>>,
+    /// Mensajes de bots que esperan a que su chat termine de despertar.
+    pending_text: Vec<(String, String, Instant)>,
 }
 
 impl App {
@@ -333,6 +360,9 @@ impl App {
             speaking: None,
             voices_cache: None,
             last_events: Instant::now(),
+            last_idle: Instant::now(),
+            idle_check: Default::default(),
+            pending_text: Vec::new(),
         };
         updater::spawn_checker(app.upd.clone(), cc.egui_ctx.clone());
         app.reattach_sessions(&cc.egui_ctx);
@@ -619,7 +649,11 @@ impl App {
                         continue;
                     }
                     if self.rt.get(&o.id).and_then(|r| r.term.as_ref()).is_none() {
+                        // Estaba cerrado o en reposo: el mensaje espera a que Claude termine de abrir.
                         self.start_chat(&o.id, ctx);
+                        self.pending_text.push((o.id.clone(), o.text, Instant::now()));
+                        self.bot_event(&bot.id, trf!("Mensaje en espera: abriendo {}", "Message queued: opening {}", &o.id[..8]));
+                        continue;
                     }
                     if let Some(t) = self.rt.get_mut(&o.id).and_then(|r| r.term.as_mut()) {
                         t.write(o.text.as_bytes());
@@ -637,6 +671,17 @@ impl App {
         let now = Instant::now();
         let due: Vec<(String, Instant)> = self.pending_enter.iter().filter(|(_, t)| *t <= now).cloned().collect();
         self.pending_enter.retain(|(_, t)| *t > now);
+        let mut waiting = Vec::new();
+        for (id, text, at) in std::mem::take(&mut self.pending_text) {
+            let Some(t) = self.rt.get_mut(&id).and_then(|r| r.term.as_mut()) else { continue };
+            if t.ready() || at.elapsed().as_secs() > 25 {
+                t.write(text.as_bytes());
+                self.pending_enter.push((id, now + Duration::from_millis(250)));
+            } else {
+                waiting.push((id, text, at));
+            }
+        }
+        self.pending_text = waiting;
         for (id, _) in due {
             if let Some(t) = self.rt.get_mut(&id).and_then(|r| r.term.as_mut()) {
                 t.write(b"\r");
@@ -660,7 +705,7 @@ impl App {
                         rt.tracker.poll(&path);
                         let state = match rt.st() {
                             St::Running => "running",
-                            St::Idle => "idle",
+                            St::Idle | St::Sleep => "idle",
                             St::Needs => "needs",
                             St::Exited => "exited",
                             St::Off => "off",
@@ -669,7 +714,7 @@ impl App {
                             .term
                             .as_ref()
                             .map(|t| t.screen_text())
-                            .unwrap_or_default()
+                            .unwrap_or_else(|| rt.snap.join("\n"))
                             .lines()
                             .map(|l| l.trim_end().to_string())
                             .filter(|l| !l.trim().is_empty())
@@ -713,16 +758,14 @@ impl App {
         let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
         let mut notes: Vec<(String, String, Option<String>, Option<PathBuf>)> = Vec::new();
         for (id, rt) in self.rt.iter_mut() {
-            let Some(t) = &rt.term else { continue };
+            let old = rt.st();
+            let Some(t) = &mut rt.term else { continue };
             if !t.is_alive() {
                 rt.st = Some(St::Exited);
                 continue;
             }
-            let text = t.screen_text();
             let bell = t.take_bell();
-            let needs = text.contains("Do you want")
-                || text.contains("Would you like to proceed")
-                || text.contains("❯ 1. Yes");
+            let needs = t.needs_answer();
             let running = t.idle_secs() < 2.5;
             let new = match rt.hooked {
                 // Con hooks: el estado viene de Claude; la pantalla solo corrige casos raros.
@@ -760,7 +803,9 @@ impl App {
                 }
             };
             let active = self.chat.as_deref() == Some(id.as_str()) || self.bot.as_deref() == Some(id.as_str());
-            let old = rt.st();
+            if active {
+                rt.viewed = Some(Instant::now());
+            }
             let name = self
                 .cfg
                 .find_chat(id)
@@ -831,6 +876,99 @@ impl App {
         }
     }
 
+    /// Terminales que se pueden cerrar: nadie las ve, no trabajan, no esperan permiso ni tienen
+    /// texto sin enviar. Con `now` no se exige el tiempo de inactividad.
+    fn sleepers(&self, now: bool) -> Vec<idle::Candidate> {
+        let limit = Duration::from_secs(self.cfg.idle_minutes as u64 * 60);
+        if limit.is_zero() && !now {
+            return vec![];
+        }
+        let quiet = |at: Option<Instant>, lim: Duration| at.map(|a| a.elapsed() >= lim).unwrap_or(true);
+        let mut out = Vec::new();
+        for (id, rt) in &self.rt {
+            let Some(t) = rt.term.as_ref().filter(|t| t.is_alive() && !t.draft) else { continue };
+            let active = self.chat.as_deref() == Some(id.as_str()) || self.bot.as_deref() == Some(id.as_str());
+            let queued = self.pending_enter.iter().any(|(k, _)| k == id) || self.pending_text.iter().any(|(k, _, _)| k == id);
+            if active || queued || rt.st() != St::Idle || t.idle_secs() < 10.0 {
+                continue;
+            }
+            let shell = self.cfg.find_chat(id).map(|(_, c)| c.is_shell()).unwrap_or(false);
+            // Un chat que solo se abrió para mirarlo se cierra antes.
+            let peeked = !shell && !t.reattached && t.last_input.is_none() && rt.hooked.is_none();
+            let lim = match (now, peeked) {
+                (true, _) => Duration::ZERO,
+                (_, true) => limit.min(Duration::from_secs(180)),
+                _ => limit,
+            };
+            // Con hooks cuenta desde que Claude terminó; sin ellos, desde la última salida.
+            let done = match rt.hooked {
+                Some((_, at)) => at.elapsed() >= lim,
+                None => t.idle_secs() >= lim.as_secs_f32(),
+            };
+            if done && quiet(t.last_input, lim) && quiet(rt.viewed, lim) {
+                let transcript = self.transcript_path(id);
+                // Hubo conversación pero no se encuentra su archivo: no se podría retomar.
+                let used = t.reattached || t.last_input.is_some() || rt.hooked.is_some();
+                if !shell && used && !transcript.as_ref().map(|p| p.exists()).unwrap_or(false) {
+                    continue;
+                }
+                out.push(idle::Candidate { key: id.clone(), shell, pid: t.local_pid(), transcript });
+            }
+        }
+        if let Some(t) = self.quick.as_ref().filter(|t| !self.quick_open && t.is_alive() && !t.draft) {
+            if now || (t.idle_secs() >= limit.as_secs_f32() && quiet(t.last_input, limit)) {
+                out.push(idle::Candidate { key: QUICK.into(), shell: true, pid: t.local_pid(), transcript: None });
+            }
+        }
+        out
+    }
+
+    /// Cierra las terminales inactivas. Mirar los procesos se hace en otro hilo para no trabar la interfaz.
+    fn sleep_idle(&mut self, now: bool, ctx: &egui::Context) {
+        let done = self.idle_check.lock().ok().and_then(|mut c| c.done.take());
+        if let Some((free, forced)) = done {
+            // Pudo cambiar algo mientras se revisaba: solo las que siguen inactivas.
+            let still: Vec<String> = self.sleepers(forced).into_iter().map(|c| c.key).filter(|k| free.contains(k)).collect();
+            for key in &still {
+                self.sleep(key);
+            }
+            if !still.is_empty() {
+                crate::log::log(format!("{} terminales cerradas por inactividad", still.len()));
+            }
+            if forced {
+                self.toast(trf!("{} terminales cerradas", "{} terminals closed", still.len()));
+            }
+        }
+        if !now && self.last_idle.elapsed() < Duration::from_secs(20) {
+            return;
+        }
+        self.last_idle = Instant::now();
+        let list = self.sleepers(now);
+        if list.is_empty() {
+            if now {
+                self.toast(tr("No hay terminales inactivas que cerrar", "No idle terminals to close"));
+            }
+            return;
+        }
+        idle::spawn_check(self.idle_check.clone(), list, now, ctx.clone());
+    }
+
+    fn sleep(&mut self, key: &str) {
+        if key == QUICK {
+            if let Some(mut t) = self.quick.take() {
+                t.kill();
+            }
+            return;
+        }
+        let Some(rt) = self.rt.get_mut(key) else { return };
+        if let Some(mut t) = rt.term.take() {
+            rt.snap = t.screen_text().lines().map(|l| l.trim_end().to_string()).filter(|l| !l.is_empty()).collect();
+            t.kill();
+        }
+        rt.hooked = None;
+        rt.st = Some(St::Sleep);
+    }
+
     /// Carpeta "actual" para la terminal rápida: la del chat o bot que se ve, o la del proyecto.
     fn current_dir(&self) -> PathBuf {
         if let Some(b) = self.bot.as_ref().and_then(|b| self.cfg.bot(b)) {
@@ -863,7 +1001,7 @@ impl App {
     fn start_quick(&mut self, fresh: bool, ctx: &egui::Context) {
         let sh = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
         let cwd = self.current_dir();
-        match Term::open("tonycode-quick-terminal", &sh, &["-l".to_string()], &cwd, &[], fresh, ctx.clone()) {
+        match Term::open(QUICK, &sh, &["-l".to_string()], &cwd, &[], fresh, ctx.clone()) {
             Ok(t) => self.quick = Some(t),
             Err(e) => {
                 crate::log::log(format!("terminal rápida: {e}"));
@@ -1573,6 +1711,11 @@ impl App {
                     }
                 }
             }
+            Act::SetIdle(m) => {
+                self.cfg.idle_minutes = m;
+                self.cfg.save();
+            }
+            Act::SleepNow => self.sleep_idle(true, ctx),
             Act::SetDefault(a) => {
                 self.cfg.default_account = a;
                 self.cfg.save();
@@ -2012,6 +2155,23 @@ impl App {
                                 }
                             });
                         });
+                        ui.menu_button(tr("Memoria", "Memory"), |ui| {
+                            ui.set_min_width(290.0);
+                            ui.label(RichText::new(tr("Cerrar terminales sin actividad después de", "Close terminals with no activity after")).small().color(MUTED));
+                            ui.horizontal(|ui| {
+                                for (m, l) in [(5_u32, "5 min"), (15, "15 min"), (30, "30 min"), (60, "1 h"), (0, tr("Nunca", "Never"))] {
+                                    if ui.selectable_label(self.cfg.idle_minutes == m, l).clicked() {
+                                        acts.push(Act::SetIdle(m));
+                                    }
+                                }
+                            });
+                            ui.label(RichText::new(tr("Al abrir el chat, Claude retoma donde se quedó.", "Open the chat and Claude resumes where it left off.")).small().color(DIM));
+                            ui.separator();
+                            if ui.button(tr("Cerrar las inactivas ahora", "Close idle ones now")).clicked() {
+                                acts.push(Act::SleepNow);
+                                ui.close_menu();
+                            }
+                        });
                         ui.menu_button(tr("Voz", "Voice"), |ui| {
                             ui.set_min_width(280.0);
                             let mut on = self.cfg.voice_enabled;
@@ -2116,6 +2276,9 @@ impl App {
                     let running = self.rt.values().filter(|r| r.st() == St::Running).count();
                     let agents: usize = self.rt.values().map(|r| r.tracker.running()).sum();
                     ui.label(RichText::new(trf!("{running} chats activos · {agents} sub agentes", "{running} active chats · {agents} subagents")).small().color(MUTED));
+                    let live = self.rt.values().filter(|r| r.term.as_ref().map(|t| t.is_alive()).unwrap_or(false)).count();
+                    let asleep = self.rt.values().filter(|r| r.st() == St::Sleep).count();
+                    ui.label(RichText::new(trf!("{live} terminales abiertas · {asleep} en reposo", "{live} terminals open · {asleep} asleep")).small().color(MUTED));
                     let need = self.rt.values().filter(|r| r.attention()).count();
                     if need > 0 {
                         ui.label(RichText::new(trf!("{need} te necesitan", "{need} need you")).small().color(NEED));
@@ -2299,7 +2462,7 @@ impl App {
                         } else if chevron(ui, expanded).on_hover_text(tr("Mostrar u ocultar sus tareas", "Show or hide its tasks")).clicked() {
                             acts.push(Act::SetBotExpanded(b.id.clone(), !expanded));
                         }
-                        dot(ui, st_color(st, review));
+                        st_dot(ui, st, review);
                         self.icons.paint(ui, b.icon.as_deref(), None, 20.0);
                         let r = ui.selectable_label(sel, RichText::new(&b.name).color(if sel { TEXT } else { Color32::from_gray(200) }));
                         if r.clicked() {
@@ -2366,7 +2529,7 @@ impl App {
                         ui.indent(("bot_tasks", &b.id), |ui| {
                             for (id, proj, title, st, review) in &tasks {
                                 ui.horizontal(|ui| {
-                                    dot(ui, st_color(*st, *review));
+                                    st_dot(ui, *st, *review);
                                     let t = RichText::new(format!("{proj} · {title}")).size(12.0).color(MUTED);
                                     if ui.selectable_label(false, t).clicked() {
                                         acts.push(Act::SelectChat(id.clone()));
@@ -2518,7 +2681,7 @@ impl App {
                                         let review = rt.map(|r| r.review).unwrap_or(false);
                                         let on = self.chat.as_deref() == Some(c.id.as_str());
                                         ui.horizontal(|ui| {
-                                            dot(ui, st_color(st, review));
+                                            st_dot(ui, st, review);
                                             let wt = if c.worktree.is_some() { "  · wt" } else { "" };
                                             let t = RichText::new(format!("{}{}{wt}", if c.is_shell() { "$ " } else { "" }, c.name)).size(12.5).color(if on { TEXT } else { MUTED });
                                             let r = ui.selectable_label(on, t);
@@ -2699,7 +2862,7 @@ impl App {
                         }
                     // Lo de la izquierda usa solo el espacio que sobra y se recorta.
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    dot(ui, st_color(st, review));
+                    st_dot(ui, st, review);
                     if self.icons.paint(ui, p.icon.as_deref(), Some(&config::expand(&p.path)), 20.0) {
                         ui.label(RichText::new(&p.name).color(MUTED)).on_hover_text(&p.path);
                         ui.label(RichText::new("/").color(DIM));
@@ -2883,7 +3046,7 @@ impl App {
         Frame::new().fill(HEAD).inner_margin(Margin::symmetric(12, 7)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                dot(ui, st_color(st, review));
+                st_dot(ui, st, review);
                 self.icons.paint(ui, bot.icon.as_deref(), None, 22.0);
                 ui.label(RichText::new(&bot.name).strong().color(TEXT));
                 ui.label(RichText::new("lead bot").small().color(OTHER));
@@ -2927,7 +3090,7 @@ impl App {
                             .inner_margin(Margin::symmetric(8, 1))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    dot(ui, st_color(*st, *review));
+                                    st_dot(ui, *st, *review);
                                     let b = egui::Button::new(RichText::new(format!("{proj} · {title}")).small().color(TEXT)).frame(false);
                                     if ui.add(b).on_hover_text(trf!("Abrir tarea {}", "Open task {}", &id[..8])).clicked() {
                                         acts.push(Act::SelectChat(id.clone()));
@@ -3504,7 +3667,11 @@ impl eframe::App for App {
         let mut acts = Vec::new();
         self.shortcuts(ctx, &mut acts);
         self.grab_term_input(ctx);
+        for t in self.rt.values().filter_map(|r| r.term.as_ref()).chain(self.quick.as_ref()) {
+            t.set_hidden();
+        }
         self.scan(ctx);
+        self.sleep_idle(false, ctx);
         self.after_check(ctx);
         self.process_events();
         self.drain_bg();

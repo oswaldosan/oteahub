@@ -134,6 +134,10 @@ pub struct Config {
     /// "es" o "en"
     #[serde(default = "d_lang")]
     pub lang: String,
+    /// Minutos sin actividad para cerrar una terminal que no se está viendo (0 = nunca).
+    /// Al volver a abrirla, Claude retoma la conversación.
+    #[serde(default = "d_idle")]
+    pub idle_minutes: u32,
     #[serde(default)]
     pub gh_active: Option<String>,
     #[serde(default)]
@@ -176,6 +180,9 @@ fn d_cursor() -> String {
 }
 fn d_rate() -> u32 {
     195
+}
+fn d_idle() -> u32 {
+    15
 }
 fn d_lang() -> String {
     "es".into()
@@ -247,6 +254,7 @@ impl Config {
             notify: true,
             default_account: d_work(),
             lang: d_lang(),
+            idle_minutes: d_idle(),
             voice_enabled: false,
             voice_name: String::new(),
             voice_rate: d_rate(),

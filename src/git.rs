@@ -15,7 +15,26 @@ pub fn run(cwd: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 pub fn branch(cwd: &Path) -> String {
-    run(cwd, &["rev-parse", "--abbrev-ref", "HEAD"]).map(|s| s.trim().to_string()).unwrap_or_default()
+    // Lee .git/HEAD directamente: se consulta cada pocos segundos y lanzar git trababa la interfaz.
+    for dir in cwd.ancestors() {
+        let dot = dir.join(".git");
+        let Ok(meta) = std::fs::metadata(&dot) else { continue };
+        let git_dir = if meta.is_dir() {
+            dot
+        } else {
+            // Worktree: .git es un archivo "gitdir: <ruta>".
+            let Ok(s) = std::fs::read_to_string(&dot) else { return String::new() };
+            let Some(p) = s.trim().strip_prefix("gitdir:") else { return String::new() };
+            dir.join(p.trim())
+        };
+        let head = std::fs::read_to_string(git_dir.join("HEAD")).unwrap_or_default();
+        return match head.trim().strip_prefix("ref: refs/heads/") {
+            Some(b) => b.to_string(),
+            None if head.is_empty() => String::new(),
+            None => "HEAD".into(),
+        };
+    }
+    String::new()
 }
 
 pub fn is_repo(cwd: &Path) -> bool {
