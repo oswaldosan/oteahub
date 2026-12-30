@@ -33,13 +33,21 @@ It is written in Rust with egui. There is no embedded browser, and the binary is
 
 ## Install (macOS)
 
+**[Download OteaHub.dmg](https://github.com/oswaldosan/oteahub/releases/latest/download/OteaHub.dmg)** (Apple Silicon and Intel), open it and drag OteaHub to Applications. All versions are on the [releases page](https://github.com/oswaldosan/oteahub/releases).
+
+You need [Claude Code](https://docs.claude.com/en/docs/claude-code/overview) installed and signed in. The [GitHub CLI](https://cli.github.com) is optional, for pull requests.
+
+If macOS says it could not verify the app, that release is not notarized by Apple. Open **System Settings > Privacy & Security**, find the message about OteaHub and choose **Open Anyway**. You only do this once.
+
+### Build from source
+
 ```bash
 git clone https://github.com/oswaldosan/oteahub
 cd oteahub
 ./install.sh
 ```
 
-The script installs Rust if it is missing, builds the app and creates `~/Applications/OteaHub.app`. You need [Claude Code](https://docs.claude.com/en/docs/claude-code/overview) installed and signed in. The [GitHub CLI](https://cli.github.com) is optional, for pull requests.
+The script installs Rust if it is missing, builds the app and creates `~/Applications/OteaHub.app`.
 
 ### Coming from tonycode
 
@@ -130,7 +138,10 @@ The bot works from its own folder with a small command, `./tc`:
 
 ## Updates
 
-Each push to `master` runs the tests on GitHub Actions and publishes an Apple Silicon build. The app checks when it opens and every 30 minutes, and installs new versions from the status bar. If the build is not ready yet, or on Intel, it compiles from source. Open sessions keep working during an update.
+The app checks when it opens and every 30 minutes, and installs new versions from the status bar. Open sessions keep working during an update.
+
+- **Downloaded app:** follows the [releases](https://github.com/oswaldosan/oteahub/releases).
+- **Built from source:** follows `master`. Each push publishes an Apple Silicon build; if it is not ready yet, or on Intel, the app compiles from source.
 
 ## Configuration
 
@@ -168,6 +179,18 @@ cargo run            # debug build
 cargo test           # unit tests
 ./install.sh         # release build, installed in ~/Applications
 ```
+
+To publish a release, run `scripts/release.sh 0.3.0` on an up-to-date `master`. It sets the version, tags it and pushes; GitHub Actions builds the universal app, the DMG and the release.
+
+To sign and notarize releases, add these repository secrets. Without them the app is signed ad hoc.
+
+| Secret | Value |
+|---|---|
+| `MACOS_CERT_P12` | "Developer ID Application" certificate with its key, exported as .p12 and encoded in base64 |
+| `MACOS_CERT_PASSWORD` | Password of the .p12 |
+| `APPLE_ID` | Apple account email |
+| `APPLE_APP_PASSWORD` | App-specific password for that account |
+| `APPLE_TEAM_ID` | Developer team ID |
 
 | Path | Contents |
 |---|---|

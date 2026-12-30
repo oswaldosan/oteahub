@@ -709,7 +709,7 @@ impl App {
             close = kit::modal_head(ui, tr("Actualizar OTEA HUB", "Update OTEA HUB"));
             kit::modal_body(ui, |ui| {
                 if let Upd::Available(commits) = &upd {
-                    kit::label(ui, trf!("{} cambios nuevos:", "{} new changes:", commits.len()), theme::TEXT_SMALL, W::M, th.text_2);
+                    kit::label(ui, if commits.len() == 1 { tr("Novedades:", "What's new:").to_string() } else { trf!("{} cambios nuevos:", "{} new changes:", commits.len()) }, theme::TEXT_SMALL, W::M, th.text_2);
                     ui.add_space(6.0);
                     for c in commits.iter().take(12) {
                         kit::label(ui, c, theme::TEXT_CODE, W::Mono, th.text);
