@@ -235,6 +235,9 @@ impl App {
                         acts.push(Act::SetBotAccount(b.id.clone(), a.name.clone()));
                     }
                 }
+                if kit::citem(ui, tr("Agregar cuenta...", "Add account..."), false) {
+                    acts.push(Act::AddAccount(super::accounts::AccountFor::Bot(b.id.clone())));
+                }
                 kit::hline(ui, 8.0, 6.0);
                 if kit::citem(ui, tr("Puede aprobar permisos", "Can approve permissions"), b.allow_approve) {
                     acts.push(Act::ToggleBotApprove(b.id.clone()));
@@ -358,6 +361,9 @@ impl App {
                         if kit::citem(ui, &format!("claude-{}", a.name), p.account == a.name) {
                             acts.push(Act::SetAccount(p.path.clone(), a.name.clone()));
                         }
+                    }
+                    if kit::citem(ui, tr("Agregar cuenta...", "Add account..."), false) {
+                        acts.push(Act::AddAccount(super::accounts::AccountFor::Project(p.path.clone())));
                     }
                     if groups.len() > 1 {
                         kit::hline(ui, 8.0, 6.0);
@@ -659,7 +665,8 @@ impl App {
         l.add_space(12.0);
         head_text(&mut l, &p.name, theme::TEXT_BODY, W::R, th.text_3, area.width() * 0.3).on_hover_text(&p.path);
         l.add_space(4.0);
-        self.account_btn(&mut l, &p.account);
+        let account = if c.is_shell() { &p.account } else { Self::chat_account(&self.cfg, p, c) }.to_string();
+        self.account_btn(&mut l, &account);
         if !compact && !c.is_shell() {
             l.add_space(4.0);
             let (ir, _) = l.allocate_exact_size(vec2(16.0, 12.0), Sense::hover());

@@ -1,3 +1,4 @@
+mod accounts;
 mod dialogs;
 mod view;
 
@@ -97,6 +98,7 @@ enum Act {
     DeleteGroup(usize),
     SetAccount(String, String),
     SetDefault(String),
+    AddAccount(accounts::AccountFor),
     Restart(String),
     Stop(String),
     DeleteChat(String),
@@ -212,6 +214,8 @@ pub struct App {
     quick_focus: bool,
     bot: Option<String>,
     new_bot: Option<NewBot>,
+    /// Ventana para agregar una cuenta de Claude.
+    new_account: Option<accounts::NewAccount>,
     /// Íconos cargados / detectados.
     icons: crate::icons::Icons,
     /// Selector de ícono abierto: a quién y el robot en edición.
@@ -297,6 +301,7 @@ impl App {
             quick_focus: false,
             bot: None,
             new_bot: None,
+            new_account: None,
             icons: Default::default(),
             icon_pick: None,
             last_inbox: Instant::now(),
@@ -381,6 +386,17 @@ impl App {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// Cuenta de un chat: la que tiene su conversación. Si el proyecto cambió de cuenta, los chats
+    /// anteriores siguen con la suya (en la nueva se abrirían vacíos); los nuevos usan la del proyecto.
+    fn chat_account<'a>(cfg: &'a Config, p: &'a Project, c: &ChatCfg) -> &'a str {
+        let cwd = Self::chat_cwd(p, c);
+        let has = |a: &str| claude::session_path(&cfg.account_dir(a), &cwd, &c.session_id).exists();
+        if has(&p.account) {
+            return &p.account;
+        }
+        cfg.accounts.iter().map(|a| a.name.as_str()).find(|a| *a != p.account && has(a)).unwrap_or(&p.account)
+    }
+
     fn spawn_claude(
         &mut self,
         key: &str,
@@ -483,7 +499,7 @@ impl App {
             }
             return;
         }
-        let acct_dir = self.cfg.account_dir(&p.account);
+        let acct_dir = self.cfg.account_dir(Self::chat_account(&self.cfg, p, c));
         let sid = c.session_id.clone();
         let prompt = c.initial_prompt.clone();
         let had_prompt = prompt.is_some();
@@ -657,7 +673,7 @@ impl App {
                     for c in p.chats.iter().filter(|c| c.bot.as_deref() == Some(bot.id.as_str())) {
                         let cwd = Self::chat_cwd(p, c);
                         let rt = self.rt.entry(c.id.clone()).or_default();
-                        let path = claude::session_path(&self.cfg.account_dir(&p.account), &cwd, &c.session_id);
+                        let path = claude::session_path(&self.cfg.account_dir(Self::chat_account(&self.cfg, p, c)), &cwd, &c.session_id);
                         rt.tracker.poll(&path);
                         let state = match rt.st() {
                             St::Running => "running",
@@ -818,7 +834,7 @@ impl App {
         if let Some(id) = self.chat.clone() {
             if let Some((p, c)) = self.cfg.find_chat(&id) {
                 let cwd = Self::chat_cwd(p, c);
-                let path = claude::session_path(&self.cfg.account_dir(&p.account), &cwd, &c.session_id);
+                let path = claude::session_path(&self.cfg.account_dir(Self::chat_account(&self.cfg, p, c)), &cwd, &c.session_id);
                 let rt = self.rt.entry(id).or_default();
                 if rt.last_poll.map(|t| t.elapsed().as_secs_f32() > 1.5).unwrap_or(true) {
                     rt.last_poll = Some(Instant::now());
@@ -972,6 +988,7 @@ impl App {
         (self.chat.is_some() || self.bot.is_some() || (self.quick_open && self.quick_focus))
             && !self.pal
             && self.new_bot.is_none()
+            && self.new_account.is_none()
             && self.rename.is_none()
             && !self.confirm_revert
             && self.new_group.is_none()
@@ -983,7 +1000,8 @@ impl App {
         if self.find.is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             self.find = None;
         }
-        if !self.term_owns_keys(ctx) {
+        let login = self.new_account.as_ref().is_some_and(|n| n.login.as_ref().is_some_and(|t| t.is_alive()));
+        if !login && !self.term_owns_keys(ctx) {
             return;
         }
         let taken: Vec<egui::Event> = ctx.input_mut(|i| {
@@ -1002,7 +1020,10 @@ impl App {
             i.events = keep;
             take
         });
-        self.term_input = taken;
+        match &mut self.new_account {
+            Some(n) if login => n.input = taken,
+            _ => self.term_input = taken,
+        }
     }
 
     /// Busca actualizaciones ahora. Con `auto`, si hay cambios hace pull + install solo.
@@ -1323,7 +1344,7 @@ impl App {
                 return None;
             }
             let cwd = Self::chat_cwd(p, c);
-            return Some(crate::find::transcript(&self.cfg.account_dir(&p.account), &cwd, &c.session_id));
+            return Some(crate::find::transcript(&self.cfg.account_dir(Self::chat_account(&self.cfg, p, c)), &cwd, &c.session_id));
         }
         let b = self.cfg.bots.iter().find(|b| b.id == key)?;
         Some(crate::find::transcript(&self.cfg.account_dir(&b.account), &b.dir(), &b.session_id))
@@ -1588,7 +1609,7 @@ impl App {
                     if p.account != a {
                         p.account = a.clone();
                         self.cfg.save();
-                        self.toast(trf!("Los chats usarán claude-{a}. Reinicia el chat para aplicarlo.", "Chats will use claude-{a}. Restart the chat to apply it."));
+                        self.toast(trf!("Los chats nuevos usarán claude-{a}. Los anteriores siguen con su cuenta.", "New chats will use claude-{a}. Earlier ones keep their account."));
                     }
                 }
             }
@@ -1597,6 +1618,7 @@ impl App {
                 self.cfg.save();
             }
             Act::SleepNow => self.sleep_idle(true, ctx),
+            Act::AddAccount(target) => self.open_new_account(target),
             Act::SetDefault(a) => {
                 self.cfg.default_account = a;
                 self.cfg.save();
@@ -2191,5 +2213,25 @@ mod tests {
         let ids: Vec<&str> = v.iter().map(|x| x.id.as_str()).collect();
         assert_eq!(ids, vec!["5", "4", "2"]);
         assert_eq!(hidden, 2);
+    }
+
+    #[test]
+    fn a_chat_keeps_the_account_of_its_conversation() {
+        let d = std::env::temp_dir().join("oh-chat-account");
+        let _ = std::fs::remove_dir_all(&d);
+        let acct = |n: &str| config::Account { name: n.into(), config_dir: d.join(n).to_string_lossy().into() };
+        let mut cfg: Config = toml::from_str("groups = []").unwrap();
+        cfg.accounts = vec![acct("work"), acct("cliente")];
+        let mut p: Project = toml::from_str("name = \"tienda\"\npath = \"/x/tienda\"\naccount = \"work\"").unwrap();
+        let c = ChatCfg { session_id: "s1".into(), ..Default::default() };
+        // Sin conversación todavía: la del proyecto.
+        assert_eq!(App::chat_account(&cfg, &p, &c), "work");
+        let f = claude::session_path(&d.join("work"), Path::new("/x/tienda"), "s1");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&f, "{}").unwrap();
+        // El proyecto cambia de cuenta: ese chat no, los nuevos sí.
+        p.account = "cliente".into();
+        assert_eq!(App::chat_account(&cfg, &p, &c), "work");
+        assert_eq!(App::chat_account(&cfg, &p, &ChatCfg { session_id: "s2".into(), ..Default::default() }), "cliente");
     }
 }

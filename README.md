@@ -24,7 +24,7 @@ It is written in Rust with egui. There is no embedded browser, and the binary is
 ## Highlights
 
 - **Many chats per project.** Each chat is a real `claude` session in a built-in terminal, optionally in its own git worktree.
-- **One Claude account per project.** Switch between accounts such as `work` and `personal` without logging out.
+- **One Claude account per project.** Switch between accounts such as `work` and `personal` without logging out. Add more from the account menu: type a name and sign in.
 - **Needs you.** Chats that ask for permission or finish while you look elsewhere rise to the top, with a macOS notification.
 - **Lead bots.** Give a bot your tickets and it splits them across your projects, then follows up on each task.
 - **Sessions that survive.** Close or update the app and Claude keeps working. Reopen it and everything reconnects.
