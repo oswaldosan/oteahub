@@ -1,151 +1,189 @@
-# tonycode
+<p align="center">
+  <img src="docs/banner.png" alt="OTEA HUB" width="720">
+</p>
 
-App nativa y ligera (Rust + egui, sin navegador embebido) para organizar proyectos y correr sesiones de Claude Code con varias cuentas.
+<p align="center">
+  <strong>A lightweight hub for your code agents.</strong><br>
+  Run many Claude Code sessions across projects and accounts, and see at a glance which one needs you.
+</p>
 
-## Instalar (macOS)
+<p align="center">
+  <a href="https://github.com/oswaldosan/oteahub/actions/workflows/build.yml"><img src="https://github.com/oswaldosan/oteahub/actions/workflows/build.yml/badge.svg" alt="Build"></a>
+  <img src="https://img.shields.io/badge/platform-macOS-0A0D12" alt="macOS">
+  <img src="https://img.shields.io/badge/built%20with-Rust%20%2B%20egui-3FD6A6" alt="Rust and egui">
+</p>
+
+<p align="center">
+  <img src="docs/main.png" alt="OTEA HUB main window: projects on the left, a Claude Code session on the right" width="900">
+</p>
+
+*Otear* is Spanish for keeping watch from a high place. That is what OTEA HUB does for your agents: a native desktop app that organizes your projects, runs a real Claude Code terminal for each chat, and tells you when one is working, finished or waiting for permission.
+
+It is written in Rust with egui. There is no embedded browser, and the binary is about 10 MB.
+
+## Highlights
+
+- **Many chats per project.** Each chat is a real `claude` session in a built-in terminal, optionally in its own git worktree.
+- **One Claude account per project.** Switch between accounts such as `work` and `personal` without logging out.
+- **Needs you.** Chats that ask for permission or finish while you look elsewhere rise to the top, with a macOS notification.
+- **Lead bots.** Give a bot your tickets and it splits them across your projects, then follows up on each task.
+- **Sessions that survive.** Close or update the app and Claude keeps working. Reopen it and everything reconnects.
+- **Light on memory.** Idle terminals close on their own and resume where they left off.
+- **English and Spanish**, 8 terminal themes, and an interface that takes its colors from the theme.
+
+## Install (macOS)
 
 ```bash
-unzip tonycode.zip && cd tonycode
+git clone https://github.com/oswaldosan/oteahub
+cd oteahub
 ./install.sh
 ```
 
-El script instala Rust si no lo tienes, compila en modo release y crea `~/Applications/tonycode.app`.
-Para actualizar después de cambios: vuelve a correr `./install.sh`.
+The script installs Rust if it is missing, builds the app and creates `~/Applications/OteaHub.app`. You need [Claude Code](https://docs.claude.com/en/docs/claude-code/overview) installed and signed in. The [GitHub CLI](https://cli.github.com) is optional, for pull requests.
 
-## Qué hace
+### Coming from tonycode
 
-- **Barra lateral:** cada proyecto tiene una flechita para mostrar u ocultar sus chats. Por defecto quedan expandidos el proyecto actual y los que tienen chats abiertos o algo pendiente; en `···` junto a PROYECTOS puedes expandir todos, colapsar todos o volver al modo automático.
-- **Proyectos en grupos** (Trabajo, Freelance, Personal...). `+ proyecto` abre el selector de carpeta. Flechas para reordenar; clic derecho para cambiar la cuenta, mover a otro grupo o quitar.
-- **Varios chats por proyecto.** Cada chat es una sesión real de `claude` en una terminal integrada. Clic derecho en un chat: renombrar, reiniciar, detener, eliminar.
-- **Cuenta Claude por proyecto** (`work` / `personal`): se lanza con `CLAUDE_CONFIG_DIR=~/.claude-work` o `~/.claude-personal`. Arriba a la derecha eliges la cuenta por defecto para proyectos nuevos.
-- **Terminales inactivas se cierran solas:** tras 15 minutos sin actividad, la terminal de un chat que no estás viendo se cierra y libera su memoria (queda con un anillo vacío en la barra). Al abrirlo, Claude retoma la conversación con `--resume`. No se cierra si está trabajando, pide permiso, tiene texto sin enviar o corre algo en segundo plano. Si solo abriste el chat para mirarlo, se cierra a los 3 minutos. Un Shell sin procesos también se cierra, y vuelve a abrir en la carpeta del proyecto. El tiempo se cambia en **tonycode ▾ → Memoria**.
-- **Sesiones que sobreviven:** las terminales corren en un proceso aparte (`tonycode daemon`). Si cierras la app o se actualiza, Claude sigue trabajando y al abrir de nuevo se reconecta con la pantalla tal como estaba. Si el daemon no corre (por ejemplo tras reiniciar la Mac), cada chat se retoma con `claude --resume <id>`.
-- **Estado exacto:** tonycode le pasa a cada sesión hooks de Claude Code (`UserPromptSubmit`, `PostToolUse`, `Stop`, `Notification`), así sabe con certeza cuándo está trabajando, cuándo terminó y cuándo pide permiso.
-- **Íconos:** clic derecho en un proyecto o bot → **Ícono...**. Puedes elegir uno de los robots de tonycode (bueno, malo, oscuro con ojos rojos, adorable, visor, cíclope, dormilón, jefe) en 9 colores y con iniciales, o una imagen propia (logo de la empresa o del app). Los proyectos sin ícono detectan solos su favicon o ícono del app (png, ico, jpg, webp; Next.js, Expo, iOS, Android, WordPress).
-- **Terminal general:** botón **Terminal** en la barra de abajo (o Ctrl+` / Cmd+J) abre un shell en un panel inferior, en cualquier vista (también con un bot). "Ir a la carpeta actual" hace `cd` a la carpeta del chat o bot que estás viendo. Al ocultarla sigue corriendo.
-- **Editar bot:** clic derecho en un bot → **Editar bot** para cambiar nombre, cuenta, proyectos a los que delega, worktree y permisos. Aplica al instante (`./tc projects` ya ve la lista nueva).
-- **Shell por proyecto:** `▾` junto a `+ Chat` → `+ Shell` abre una terminal normal en la carpeta del proyecto (aparece como `$ Shell`).
-- **Worktree por chat** (`▾` junto a `+ Chat` → "Chats nuevos con worktree propio"): crea la rama `tonycode/chat-N-xxxx` en `~/.tonycode/worktrees/<proyecto>/`.
-- **PR del worktree:** botón `PR` en chats con rama propia: subir la rama y crear el PR (`gh pr create --fill`), ver su estado (abierto, mergeado), abrirlo en el navegador y **Limpiar worktree y rama** cuando ya terminaste.
-- **Sub agentes:** se leen del archivo de sesión de Claude (llamadas a Task/Agent) y se muestran bajo el chat y en la franja superior.
-- **Te necesita:** detecta cuando Claude pide permiso o termina en un chat que no estás viendo. Lo marca en la barra lateral y manda una notificación de macOS si la app no está al frente.
-- **Archivos:** panel con navegador y editor simple (Cmd+S guarda).
-- **Cambios:** `git diff` del chat, con Commit y Revertir (pide confirmación).
-- **GitHub:** abajo a la derecha. Lee los hosts de `~/.ssh/config` con `HostName github.com`. Al elegir uno, aplica `git config core.sshCommand "ssh -i <llave> -o IdentitiesOnly=yes"` en el repo del proyecto y lo recuerda por proyecto.
+OTEA HUB is the new name of tonycode. Update from inside the app as usual: it installs `OteaHub.app` and opens it. Your settings are copied to `~/.oteahub` and nothing is deleted.
 
-## Bots líderes
+**Do not delete `~/.tonycode`.** The worktrees and bots you already had still live there. Claude stores each conversation by folder, so moving them would make them impossible to resume. macOS will ask again for notification and microphone permissions, and you will need to pin the new icon to the Dock.
 
-Un bot es una sesión de Claude que coordina tus proyectos. Le das tickets ("tenemos DNG-2395, DNG-2400 y DNG-2410") y él decide a qué repo va cada uno y los delega.
+## Chat states
 
-- **Crear:** `+ bot` en la barra lateral. Eliges nombre, cuenta de Claude (work o personal), a qué proyectos puede delegar, si cada tarea va en su propio worktree y si puede responder prompts de permiso (apagado por defecto).
-- **Cómo delega:** el bot trabaja en `~/.tonycode/bots/<id>/`, con un `CLAUDE.md` que lista tus proyectos y un comando `./tc`:
-  - `./tc projects` lista los proyectos que puede usar.
-  - `./tc delegate <proyecto> --title "DNG-2395: ..." --prompt "..."` crea un chat en ese proyecto, con su rama, y lo arranca con ese prompt.
-  - `./tc status` muestra el estado de cada tarea (running, idle, needs, exited) y sus últimas líneas.
-  - `./tc tail <id>` y `./tc send <id> "mensaje"` sirven para dar seguimiento.
-  - `./tc wait [ids] [--timeout s]` espera a que las tareas dejen de trabajar; `./tc diff <id>` muestra los archivos cambiados y el diff para revisar.
-- **Cuentas:** el bot usa su propia cuenta. Cada tarea delegada usa la cuenta del proyecto donde corre.
-- **Permisos:** si una tarea pide permiso, aparece en Te necesita y el bot no puede aprobarla, salvo que actives "Puede responder prompts de permiso" en ese bot.
-- Las tareas aparecen bajo el bot y dentro de su proyecto, marcadas "delegado por <bot>". En la fila del bot ves cuántas tareas tiene, cuántas te necesitan y cuántas están trabajando.
+| Icon | State | Meaning |
+|---|---|---|
+| Yellow arc | Working | Claude is running |
+| Red disc | Needs permission | Waiting for your answer |
+| Green check | Finished | Done, not reviewed yet |
+| Gray dot | Idle | Open, nothing running |
+| Empty ring | Resting | Terminal closed, resumes when you open it |
 
-## Actualizaciones
+States come from Claude Code hooks (`UserPromptSubmit`, `PostToolUse`, `Stop`, `Notification`), passed with `--settings` only to sessions started by the app. Your own Claude settings are not modified.
 
-La app guarda el commit con el que se compiló y la carpeta del código. Al abrir y cada 30 minutos hace `git fetch` ahí. Si `master` en el remoto tiene commits nuevos, aparece **Actualización disponible (n)** en la barra de estado: un clic muestra los commits y **Actualizar ahora** hace `git pull`, compila, reinstala y te deja reiniciar.
+## Features
 
-Para buscar al instante usa el menú **tonycode ▾ → Buscar actualización** (arriba a la izquierda) o haz clic en la versión de la barra de estado. Si hay cambios, hace `git pull` e instala solo, y se reinicia sola si no tienes sesiones abiertas (si las hay, te pide confirmar; se retoman con --resume).
+<p align="center">
+  <img src="docs/changes.png" alt="Changes panel with a diff next to the terminal" width="440">
+  <img src="docs/search.png" alt="Search box to jump to a project or chat" width="440">
+</p>
 
-Flujo: haz cambios donde quieras, `git push` a master, y la app se actualiza sola desde su carpeta de código.
+**Projects and chats**
+- Projects live in groups. Hover a project to reorder it or start a chat; right-click for its account, group and icon.
+- The arrow next to `+ Chat` opens a plain shell, or turns on worktrees for new chats. Worktree branches are named `oteahub/chat-N-xxxx`.
+- Project icons are detected from the favicon or app icon. You can also pick an image or a robot.
+- Subagents launched by Claude appear under their chat and above the terminal.
 
-**Builds precompilados:** cada push a master corre las pruebas en GitHub Actions y publica `tonycode-macos-arm64.zip` como prerelease `b-<commit>`. Al actualizar, tonycode baja ese build (segundos) en vez de compilar; si todavía no está listo, compila como antes. Las sesiones abiertas siguen corriendo durante la actualización.
+**Files, changes and pull requests**
+- **Files:** folder tree and a simple editor with syntax colors. Cmd+S saves.
+- **Changes:** diff per file, commit and revert.
+- **PR:** on chats with their own branch, push and create the pull request, check its state, and clean up the worktree when you are done.
+- **GitHub accounts:** reads the GitHub hosts in `~/.ssh/config` and applies the one you choose to the project with `git config core.sshCommand`.
 
-## Diagnóstico
+**Terminal**
+- Real bold and italics, clickable links and files, image paste, drag and drop, and accents.
+- A general terminal opens at the bottom with Cmd+J.
+- Themes: Catppuccin Mocha (default), Dracula, Tokyo Night, One Dark, Nord, Gruvbox Dark, Solarized Dark and OteaHub.
 
-**tonycode ▾ → Diagnóstico:** "Copiar diagnóstico" copia versión, sistema, estado del daemon y el final del log (para pegarlo en un issue). El log está en `~/.tonycode/logs/tonycode.log` e incluye errores y cierres inesperados.
+**Voice**
+- OTEA HUB can read a short summary aloud when Claude finishes, using the macOS voices.
+- For dictation, type `/voice tap` once in Claude for each account.
 
-## Atajos
+## Memory
 
-| Atajo | Acción |
+A terminal you are not looking at closes after 15 minutes without activity, which frees its Claude process. Open the chat and it resumes with `claude --resume`.
+
+It never closes a chat that is working, asking for permission, holding unsent text or running something in the background. A chat you only opened to look at closes after 3 minutes. A shell closes only when nothing runs in it, and reopens in the project folder. This applies while the app is open.
+
+Change the time, turn it off, or close idle terminals right away in **OTEA HUB menu > Memory**.
+
+## Lead bots
+
+A bot is a Claude session that coordinates your projects. Tell it "we have DNG-2395, DNG-2400 and DNG-2410" and it decides which repo each ticket belongs to and delegates it.
+
+Create one with the `+` next to **Bots**: choose its name, its Claude account, the projects it can delegate to, whether each task gets its own worktree, and whether it can answer permission prompts (off by default).
+
+The bot works from its own folder with a small command, `./tc`:
+
+| Command | What it does |
 |---|---|
-| Cmd+K | Buscar proyecto o chat |
-| Cmd+T | Nuevo chat en el proyecto actual |
-| Cmd+1 … Cmd+9 | Ir al chat 1 a 9 del proyecto actual |
-| Cmd+Shift+[ / ] | Chat anterior / siguiente |
-| Ctrl+` o Cmd+J | Terminal general (panel abajo) para comandos rápidos |
-| Cmd+F | Buscar en la conversación: panel con resultados legibles (clic para ver el mensaje completo y copiarlo; Esc cierra) |
-| Cmd+C | Copiar la selección |
-| Cmd+clic | Abrir un link en el navegador o un archivo en el editor |
-| Cmd+S | Guardar archivo en el editor |
-| Cmd+V | Pegar en la terminal |
-| Esc | Cerrar panel de GitHub |
-| Cmd+. | Detener la voz |
-| Seleccionar con el mouse | Copia al portapapeles automáticamente |
-| Doble clic / triple clic | Copia la palabra / la línea |
-| Rueda o trackpad | Scroll del historial (o se envía a Claude si usa el mouse) |
-| Shift+PgUp / Shift+PgDn | Scroll del historial por páginas |
-| Ctrl+V o botón **Pegar imagen** | Claude toma la imagen del portapapeles |
-| Arrastrar archivos o imágenes | Inserta su ruta para que Claude los adjunte |
-| Tildes y ñ (´ + e, ~ + n) | Composición normal de macOS |
+| `./tc projects` | List the projects it can use |
+| `./tc delegate <project> --title "..." --prompt "..."` | Create a chat there and start it |
+| `./tc status` | State of each task and its last lines |
+| `./tc tail <id>` / `./tc send <id> "..."` | Read or write to a task |
+| `./tc diff <id>` | Files changed and diff |
+| `./tc wait [ids] [--timeout s]` | Wait until tasks stop working |
 
-El teclado va a la terminal siempre que no estés escribiendo en un campo de texto.
+## Shortcuts
 
-## Terminal
+| Shortcut | Action |
+|---|---|
+| Cmd+K | Go to a project or chat |
+| Cmd+T | New chat in the current project |
+| Cmd+1 to Cmd+9 | Go to chat 1 to 9 of the project |
+| Cmd+Shift+[ and ] | Previous and next chat |
+| Cmd+J or Ctrl+` | General terminal |
+| Cmd+F | Search the conversation |
+| Cmd+S | Save the file in the editor |
+| Cmd+click | Open a link or file |
+| Cmd+plus and Cmd+minus | Terminal text size |
+| Shift+PgUp and Shift+PgDn | Scroll the history |
+| Cmd+. | Stop the voice |
 
-En **tonycode ▾ → Terminal**:
+## Updates
 
-- **Tema:** tonycode, Dracula, Catppuccin Mocha (por defecto), Tokyo Night, One Dark, Nord, Gruvbox Dark, Solarized Dark.
-- **Fuente:** automática (usa la mejor instalada: MesloLGS NF de oh-my-zsh/powerlevel10k, JetBrains Mono Nerd Font, JetBrains Mono, SF Mono o Menlo) o la que elijas. Con negrita y cursiva reales.
-- **Tamaño** (también Cmd+ / Cmd−), **interlineado** y **cursor** (barra, bloque o subrayado).
+Each push to `master` runs the tests on GitHub Actions and publishes an Apple Silicon build. The app checks when it opens and every 30 minutes, and installs new versions from the status bar. If the build is not ready yet, or on Intel, it compiles from source. Open sessions keep working during an update.
 
-Los símbolos de Claude Code (logo, cajas, spinners, ⎿) se dibujan a mano para que siempre se vean alineados.
+## Configuration
 
-## Voz
-
-**Dictar (Claude Code nativo):** escribe `/voice tap` una vez en un chat de cada cuenta de Claude. Luego toca Espacio para hablar y otra vez para enviar (o `/voice hold` para mantener Espacio). La primera vez macOS pide permiso de micrófono para tonycode. El idioma del dictado sale del ajuste `language` de Claude (`/config`).
-
-**Respuestas por voz:** en **tonycode ▾ → Voz** activa "Leer un resumen cuando Claude termine" y reinicia los chats abiertos (↻). Desde ahí:
-
-- Cuando Claude termina, tonycode lee en voz alta un resumen corto (Claude cierra cada respuesta con una línea "Resumen:"). Si el chat no es el que estás viendo, empieza con su nombre.
-- Si un chat pide permiso, te lo dice.
-- **Escuchar** en la barra del chat repite el último resumen; **■ Detener voz** o Cmd+. lo corta.
-- Puedes elegir la voz del sistema (por ejemplo Paulina o Mónica) y la velocidad.
-
-Usa los mismos hooks de estado, pasados con `--settings` solo para las sesiones de tonycode; tus archivos de configuración de Claude no se tocan.
-
-## Idioma
-
-Español o inglés desde **tonycode ▾ → Idioma / Language**. Cambia al instante y se guarda. También traduce el comando `./tc` y las instrucciones del bot líder (en inglés el bot trabaja y responde en inglés; reinícialo para que tome el cambio).
-
-## Configuración
-
-Todo vive en `~/.tonycode/tonycode.toml` (se guarda solo). Opciones útiles:
+Everything is stored in `~/.oteahub/oteahub.toml`:
 
 ```toml
-claude_cmd = "claude"     # ruta o nombre del binario
-login_shell = true        # lanza claude vía tu shell (-lic) para heredar PATH de nvm/bun
-notify = true             # notificaciones de macOS
-lang = "es"               # "es" o "en"
-voice_enabled = false     # leer resumen al terminar
-voice_name = ""           # vacío = voz predeterminada, o "Paulina", "Mónica"...
-voice_rate = 195
+claude_cmd = "claude"     # binary name or path
+login_shell = true        # start claude from your login shell to inherit PATH
+notify = true             # macOS notifications
+lang = "en"               # "en" or "es"
+idle_minutes = 15         # close idle terminals, 0 = never
 term_theme = "Catppuccin Mocha"
-term_font = "auto"        # o "MesloLGS NF", "SF Mono", "Menlo"...
+term_font = "auto"
 term_size = 14.0
-term_line = 1.15
 term_cursor = "bar"       # bar | block | underline
 
-[[accounts]]              # agrega más cuentas Claude si quieres
+[[accounts]]              # add as many Claude accounts as you need
 name = "work"
 config_dir = "~/.claude-work"
 
-[[gh_identities]]         # opcional: user.name / user.email por cuenta de GitHub
-host = "github.com-aceable"
-user = "oswaldosanchezace"
-email = "tu@correo.com"
+[[gh_identities]]         # optional: commit identity per GitHub host
+host = "github.com-work"
+user = "your-user"
+email = "you@example.com"
 ```
 
-## Limitaciones conocidas (v0.1)
+## Troubleshooting
 
-- Reordenar proyectos es con flechas, no con arrastrar.
-- "Eliminar chat" conserva el worktree; para borrarlo usa `PR → Limpiar worktree y rama`.
-- Los builds precompilados son solo para Apple Silicon; en Intel siempre compila.
-- Los hooks se pasan con `--settings`: si tienes hooks propios en esos mismos eventos, Claude Code los combina.
+**OTEA HUB menu > Diagnostics** copies the version, system, session service state and recent log, ready to paste into an issue. The full log is `~/.oteahub/logs/oteahub.log`.
+
+## Development
+
+```bash
+cargo run            # debug build
+cargo test           # unit tests
+./install.sh         # release build, installed in ~/Applications
+```
+
+| Path | Contents |
+|---|---|
+| `src/theme.rs` | Design tokens: colors, sizes, spacing |
+| `src/kit.rs` | Interface components and vector icons |
+| `src/app/` | Screens, menus and dialogs |
+| `src/term.rs` | Terminal emulator view |
+| `src/daemon.rs` | Background service that owns the sessions |
+| `src/idle.rs` | Decides which idle terminals can close |
+| `src/bots.rs` | Lead bots and the `tc` command |
+
+Embedded fonts and their licenses are listed in [`assets/FONTS-LICENSE.txt`](assets/FONTS-LICENSE.txt).
+
+---
+
+<p align="center">
+  <img src="assets/icon.png" alt="" width="48"><br>
+  Part of <strong>OTEA</strong>. OTEA HUB is an independent project and is not affiliated with Anthropic.
+</p>

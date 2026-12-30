@@ -75,7 +75,7 @@ fn agents_writing(transcript: &Path) -> bool {
 
 fn free(list: &[Candidate], procs: &[Proc], pids: Option<&HashMap<String, u32>>) -> HashSet<String> {
     // Daemon de una versión anterior: no dice qué pid es de quién. Si alguna sesión corre algo, no se toca ninguna.
-    let old_busy = || procs.iter().filter(|p| p.cmd.ends_with("tonycode daemon")).any(|p| busy(procs, p.pid, false));
+    let old_busy = || procs.iter().filter(|p| ["tonycode daemon", "oteahub daemon"].iter().any(|n| p.cmd.ends_with(n))).any(|p| busy(procs, p.pid, false));
     list.iter()
         .filter(|c| {
             let idle = match c.pid.or_else(|| pids.and_then(|m| m.get(&c.key).copied())) {
@@ -117,7 +117,7 @@ pub fn spawn_check(check: Arc<Mutex<Check>>, list: Vec<Candidate>, forced: bool,
 mod tests {
     use super::*;
 
-    const PS: &str = "  100     1 /Applications/tonycode daemon
+    const PS: &str = "  100     1 /Applications/oteahub daemon
   200   100 claude
   201   200 node /x/mcp-server.js
   300   100 claude
@@ -169,9 +169,9 @@ mod tests {
         std::fs::create_dir_all(d.join("r/src")).unwrap();
         std::fs::create_dir_all(d.join("w")).unwrap();
         std::fs::write(d.join("r/.git/HEAD"), "ref: refs/heads/main\n").unwrap();
-        std::fs::write(d.join("r/.git/worktrees/w/HEAD"), "ref: refs/heads/tonycode/chat-1\n").unwrap();
+        std::fs::write(d.join("r/.git/worktrees/w/HEAD"), "ref: refs/heads/oteahub/chat-1\n").unwrap();
         std::fs::write(d.join("w/.git"), format!("gitdir: {}\n", d.join("r/.git/worktrees/w").display())).unwrap();
         assert_eq!(crate::git::branch(&d.join("r/src")), "main");
-        assert_eq!(crate::git::branch(&d.join("w")), "tonycode/chat-1");
+        assert_eq!(crate::git::branch(&d.join("w")), "oteahub/chat-1");
     }
 }

@@ -20,16 +20,21 @@ jobs:
         run: cargo test
 
       - name: Build release
-        if: github.event_name == 'push'
         run: cargo build --release
 
+      # Dos zips: OteaHub y el puente que instala el actualizador de tonycode.
       - name: Bundle
-        if: github.event_name == 'push'
         run: |
           mkdir -p dist
-          scripts/bundle.sh target/release/tonycode dist/tonycode.app
-          codesign --force --deep -s - dist/tonycode.app
-          cd dist && ditto -c -k --keepParent tonycode.app tonycode-macos-arm64.zip
+          scripts/bundle.sh target/release/oteahub dist/OteaHub.app
+          codesign --force --deep -s - dist/OteaHub.app
+          scripts/bridge.sh dist/OteaHub.app dist/tonycode.app
+          cd dist
+          ditto -c -k --keepParent OteaHub.app oteahub-macos-arm64.zip
+          ditto -c -k --keepParent tonycode.app tonycode-macos-arm64.zip
+
+      - name: Probar el paso de tonycode a OteaHub
+        run: scripts/test-bridge.sh dist/tonycode-macos-arm64.zip
 
       - name: Publish prerelease
         if: github.event_name == 'push'
@@ -37,10 +42,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="b-${GITHUB_SHA::7}"
-          gh release create "$TAG" dist/tonycode-macos-arm64.zip \
+          gh release create "$TAG" dist/oteahub-macos-arm64.zip dist/tonycode-macos-arm64.zip \
             --prerelease --target "$GITHUB_SHA" \
             --title "build ${GITHUB_SHA::7}" \
-            --notes "Build automático de ${GITHUB_SHA}. tonycode lo descarga al actualizarse."
+            --notes "Build automático de ${GITHUB_SHA}. OteaHub lo descarga al actualizarse."
           # Deja solo los 10 builds más recientes.
           gh release list --limit 100 --json tagName,isPrerelease \
             --jq '.[] | select(.isPrerelease) | .tagName' | tail -n +11 | \

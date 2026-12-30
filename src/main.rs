@@ -4,15 +4,19 @@ mod i18n;
 mod daemon;
 mod find;
 mod icons;
+mod kit;
 mod idle;
 mod log;
 mod app;
 mod bots;
+mod bridge;
 mod claude;
+mod code;
 mod config;
 mod git;
 mod ssh;
 mod term;
+mod theme;
 mod updater;
 mod voice;
 #[cfg(test)]
@@ -21,6 +25,11 @@ mod unit_tests;
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     log::install_panic_hook();
+    config::migrate();
+    // Abierta como tonycode.app: instala y abre OteaHub.
+    if args.len() < 2 && bridge::is_bridge() {
+        std::process::exit(bridge::run());
+    }
     if args.get(1).map(|a| a == "daemon").unwrap_or(false) {
         std::process::exit(daemon::run());
     }
@@ -32,12 +41,12 @@ fn main() -> eframe::Result<()> {
     }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("tonycode")
+            .with_title("OTEA HUB")
             .with_inner_size([1320.0, 840.0])
             .with_min_inner_size([900.0, 560.0]),
         ..Default::default()
     };
-    eframe::run_native("tonycode", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
+    eframe::run_native("oteahub", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
 }
 
 #[cfg(test)]
@@ -49,7 +58,7 @@ mod tests {
         let ctx = egui::Context::default();
         let t = crate::term::Term::spawn_local(
             "/bin/sh",
-            &["-c".into(), "printf '\\033[31mhola\\033[0m tonycode'; echo $CLAUDE_CONFIG_DIR".into()],
+            &["-c".into(), "printf '\\033[31mhola\\033[0m oteahub'; echo $CLAUDE_CONFIG_DIR".into()],
             std::path::Path::new("/tmp"),
             &[("CLAUDE_CONFIG_DIR".into(), "/x/.claude-work".into())],
             ctx,
@@ -57,7 +66,7 @@ mod tests {
         .unwrap();
         std::thread::sleep(Duration::from_millis(600));
         let s = t.screen_text();
-        assert!(s.contains("hola tonycode"), "{s}");
+        assert!(s.contains("hola oteahub"), "{s}");
         assert!(s.contains("/x/.claude-work"), "{s}");
         let p = t.parser.lock().unwrap();
         assert_eq!(p.screen().cell(0, 0).unwrap().fgcolor(), vt100::Color::Idx(1));

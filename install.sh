@@ -1,5 +1,5 @@
 #!/bin/bash
-# Compila tonycode y lo instala en ~/Applications/tonycode.app
+# Compila OteaHub y lo instala en ~/Applications/OteaHub.app
 set -e
 cd "$(dirname "$0")"
 
@@ -16,14 +16,19 @@ fi
 echo "==> Compilando (la primera vez tarda unos minutos)..."
 cargo build --release
 
-APP="$HOME/Applications/tonycode.app"
+APP="$HOME/Applications/OteaHub.app"
 echo "==> Creando $APP"
 mkdir -p "$HOME/Applications"
-./scripts/bundle.sh target/release/tonycode "$APP"
+./scripts/bundle.sh target/release/oteahub "$APP"
 
 # Para que el app sepa dónde está el código fuente al actualizarse.
-mkdir -p "$HOME/.tonycode"
-pwd > "$HOME/.tonycode/source_dir"
+mkdir -p "$HOME/.oteahub"
+pwd > "$HOME/.oteahub/source_dir"
+
+# Si venías de tonycode, su app pasa a ser un puente que abre OteaHub.
+if [ -d "$HOME/Applications/tonycode.app" ]; then
+  ./scripts/bridge.sh "$APP" "$HOME/Applications/tonycode.app"
+fi
 
 echo "==> Listo: $APP"
 if [ "$1" != "--no-open" ]; then open "$APP"; fi

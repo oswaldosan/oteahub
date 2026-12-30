@@ -6,7 +6,7 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Child, Command};
 
-/// Evento que deja el hook en ~/.tonycode/events para que la app lo procese.
+/// Evento que deja el hook en ~/.oteahub/events para que la app lo procese.
 #[derive(Serialize, Deserialize)]
 pub struct HookEvent {
     pub chat: String,
@@ -19,12 +19,12 @@ pub fn events_dir() -> PathBuf {
     config::app_dir().join("events")
 }
 
-/// `tonycode hook`: lo ejecuta Claude Code. Lee el JSON del hook por stdin y deja un evento.
+/// `oteahub hook`: lo ejecuta Claude Code. Lee el JSON del hook por stdin y deja un evento.
 /// Nunca falla ni imprime nada, para no interferir con la sesión.
 pub fn hook_cli() -> i32 {
     let mut input = String::new();
     let _ = std::io::stdin().read_to_string(&mut input);
-    let chat = std::env::var("TONYCODE_CHAT").unwrap_or_default();
+    let chat = config::env_var("CHAT").unwrap_or_default();
     if chat.is_empty() {
         return 0;
     }
@@ -47,7 +47,7 @@ pub fn hook_cli() -> i32 {
     0
 }
 
-/// Settings con los hooks que tonycode le pasa a TODAS las sesiones de Claude (`--settings`).
+/// Settings con los hooks que OteaHub le pasa a TODAS las sesiones de Claude (`--settings`).
 /// Con ellos el estado (trabajando / listo / pide permiso) es exacto, no adivinado.
 pub fn hook_settings() -> Option<PathBuf> {
     let dir = config::app_dir().join("hooks");
@@ -194,7 +194,7 @@ pub fn speak(text: &str, voice: &str, rate: u32) -> Option<Child> {
     if text.trim().is_empty() {
         return None;
     }
-    if let Ok(log) = std::env::var("TONYCODE_SAY_LOG") {
+    if let Ok(log) = std::env::var("OTEAHUB_SAY_LOG") {
         use std::io::Write;
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
             let _ = writeln!(f, "[{voice}|{rate}] {text}");

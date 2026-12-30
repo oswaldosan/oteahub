@@ -154,10 +154,6 @@ impl Icons {
     }
 }
 
-/// Dibuja un ícono cuadrado de `size` px con esquinas redondeadas.
-pub fn show(ui: &mut egui::Ui, tex: &egui::TextureHandle, size: f32) -> egui::Response {
-    ui.add(egui::Image::new(tex).fit_to_exact_size(egui::vec2(size, size)).corner_radius(3.0))
-}
 
 // ---------------------------------------------------------------------------
 // Robots: set de íconos propio, dibujado con vectores (nítido a cualquier tamaño).
@@ -402,22 +398,30 @@ pub fn kind(setting: Option<&str>) -> Kind {
 }
 
 impl Icons {
-    /// Dibuja el ícono (imagen, robot o detectado). Devuelve false si no hay nada que mostrar.
-    pub fn paint(&mut self, ui: &mut egui::Ui, setting: Option<&str>, project_dir: Option<&Path>, size: f32) -> bool {
+    /// Dibuja el ícono en `rect`. Devuelve false si no hay nada que mostrar.
+    pub fn paint_at(&mut self, ui: &egui::Ui, setting: Option<&str>, project_dir: Option<&Path>, rect: Rect) -> bool {
         match kind(setting) {
             Kind::Robot(r) => {
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
                 draw_robot(ui.painter(), rect, &r);
                 true
             }
             Kind::Nothing => false,
             _ => match self.get(ui.ctx(), setting, project_dir) {
                 Some(t) => {
-                    show(ui, &t, size);
+                    egui::Image::new(&t).corner_radius(3.0).paint_at(ui, rect);
                     true
                 }
                 None => false,
             },
+        }
+    }
+
+    /// ¿Hay ícono que mostrar?
+    pub fn has(&mut self, ctx: &egui::Context, setting: Option<&str>, project_dir: Option<&Path>) -> bool {
+        match kind(setting) {
+            Kind::Robot(_) => true,
+            Kind::Nothing => false,
+            _ => self.get(ctx, setting, project_dir).is_some(),
         }
     }
 }

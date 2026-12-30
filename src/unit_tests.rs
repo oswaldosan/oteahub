@@ -124,7 +124,7 @@ fn task_diff_shows_changes() {
 #[test]
 fn update_script_is_valid_shell() {
     let s = crate::updater::update_script(std::path::Path::new("/tmp/it's here"));
-    assert!(s.contains("TONYCODE_UPDATE_OK"));
+    assert!(s.contains("OTEAHUB_UPDATE_OK"));
     assert!(s.contains("releases/download/b-$SHA"));
     let f = std::env::temp_dir().join("tc-update.sh");
     std::fs::write(&f, &s).unwrap();
