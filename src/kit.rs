@@ -513,11 +513,12 @@ fn pop_frame(pad: i8) -> Frame {
 
 /// Menú flotante. Devuelve false cuando hay que cerrarlo (clic afuera).
 pub fn popup(ctx: &Context, id: &str, pos: Pos2, pivot: Align2, width: f32, add: impl FnOnce(&mut Ui)) -> bool {
-    let a = Area::new(Id::new(id)).order(Order::Foreground).fixed_pos(pos).pivot(pivot).constrain(true).show(ctx, |ui| {
+    let max = ctx.screen_rect().height() - 90.0;
+    // Sin esto egui limita el menú a 400 px y esconde las últimas opciones.
+    let a = Area::new(Id::new(id)).order(Order::Foreground).fixed_pos(pos).pivot(pivot).constrain(true).default_height(max + 40.0).show(ctx, |ui| {
         pop_frame(6).show(ui, |ui| {
             ui.set_width(width - 14.0);
             ui.spacing_mut().item_spacing.y = 0.0;
-            let max = ctx.screen_rect().height() - 90.0;
             ScrollArea::vertical().max_height(max).show(ui, add);
         });
     });

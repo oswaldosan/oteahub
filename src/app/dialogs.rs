@@ -1,5 +1,6 @@
 //! Menús flotantes, buscador (Cmd+K) y modales de OTEA HUB.
 
+use super::accounts::AccountFor;
 use super::view::{Page, Pop};
 use super::*;
 use crate::kit::{self, Kind, Line, State, W, btn, glyphs as g};
@@ -35,6 +36,15 @@ impl App {
                             }
                             next = Some(None);
                         }
+                    }
+                    kit::hline(ui, 8.0, 6.0);
+                    if kit::item(ui, Some(&g::MAS), None, tr("Agregar cuenta...", "Add account..."), "", false, false) {
+                        acts.push(Act::AddAccount(match (path, &self.bot) {
+                            (Some(p), _) => AccountFor::Project(p.clone()),
+                            (None, Some(b)) => AccountFor::Bot(b.clone()),
+                            _ => AccountFor::Nobody,
+                        }));
+                        next = Some(None);
                     }
                 })
             }
@@ -145,6 +155,10 @@ impl App {
                     if kit::item(ui, None, Some(&a.name), &format!("claude-{}", a.name), "", false, self.cfg.default_account == a.name) {
                         acts.push(Act::SetDefault(a.name.clone()));
                     }
+                }
+                if kit::item(ui, Some(&g::MAS), None, tr("Agregar cuenta...", "Add account..."), "", false, false) {
+                    acts.push(Act::AddAccount(AccountFor::Nobody));
+                    next = Some(None);
                 }
                 kit::hline(ui, 8.0, 6.0);
                 let gh = self.current_gh().map(|a| self.gh_hosts.iter().find(|h| h.alias == a).map(|h| h.label()).unwrap_or(a)).unwrap_or_default();
@@ -309,6 +323,7 @@ impl App {
         self.icon_modal(ctx, acts);
         self.cleanup_modal(ctx, acts);
         self.bot_modal(ctx, acts);
+        self.account_modal(ctx, acts);
         self.palette(ctx, acts);
         self.rename_modal(ctx, acts);
         self.revert_modal(ctx, acts);
@@ -443,7 +458,7 @@ impl App {
         let Some(nb) = &mut self.new_bot else { return };
         let th = t();
         let (mut create, mut cancel) = (false, false);
-        let focus = std::mem::take(&mut self.modal_focus);
+        let focus = self.new_account.is_none() && std::mem::take(&mut self.modal_focus);
         let editing = nb.editing.is_some();
         let max = ctx.screen_rect().height() - 52.0 - 53.0 - 40.0;
         let caption = |ui: &mut egui::Ui, s: &str| {
@@ -477,7 +492,11 @@ impl App {
                             }
                         });
                     }
-                    ui.add_space(18.0);
+                    ui.add_space(6.0);
+                    if btn(tr("Agregar cuenta...", "Add account...")).icon(&g::MAS).small().show(ui).clicked() {
+                        acts.push(Act::AddAccount(AccountFor::NewBot));
+                    }
+                    ui.add_space(14.0);
                     let (cap, _) = ui.allocate_exact_size(vec2(w, 16.0), Sense::hover());
                     let mut l = Line::new(ui, cap, 0.0, 0.0, 8.0);
                     l.r_text(tr("Ninguno marcado = todos", "None checked = all"), theme::TEXT_SMALL, W::R, th.text_3, 0.0);
