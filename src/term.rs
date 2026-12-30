@@ -21,7 +21,7 @@ pub struct Theme {
 }
 
 pub const THEMES: &[Theme] = &[
-    Theme { name: "tonycode", bg: 0x0D0E10, fg: 0xD7DAE0, cursor: 0xF0A070, sel: 0x8AB4FF,
+    Theme { name: "OteaHub", bg: 0x0D0E10, fg: 0xD7DAE0, cursor: 0xF0A070, sel: 0x8AB4FF,
         ansi: [0x1E2024, 0xE06C75, 0x98C379, 0xE5C07B, 0x61AFEF, 0xC678DD, 0x56B6C2, 0xABB2BF, 0x5C6370, 0xF07178, 0xB5E08A, 0xF0C060, 0x8AB4FF, 0xD7A6F0, 0x7FD8D0, 0xE6E6E6] },
     Theme { name: "Dracula", bg: 0x282A36, fg: 0xF8F8F2, cursor: 0xF8F8F2, sel: 0xBD93F9,
         ansi: [0x21222C, 0xFF5555, 0x50FA7B, 0xF1FA8C, 0xBD93F9, 0xFF79C6, 0x8BE9FD, 0xF8F8F2, 0x6272A4, 0xFF6E6E, 0x69FF94, 0xFFFFA5, 0xD6ACFF, 0xFF92DF, 0xA4FFFF, 0xFFFFFF] },
@@ -42,6 +42,7 @@ pub const THEMES: &[Theme] = &[
 static THEME_IDX: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 pub fn set_theme(name: &str) {
+    let name = if name == "tonycode" { "OteaHub" } else { name };
     let i = THEMES.iter().position(|t| t.name == name).unwrap_or(0);
     THEME_IDX.store(i, Ordering::Relaxed);
 }

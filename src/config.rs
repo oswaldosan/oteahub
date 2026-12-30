@@ -57,11 +57,19 @@ pub struct Bot {
 
 impl Bot {
     pub fn dir(&self) -> PathBuf {
-        app_dir().join("bots").join(&self.id)
+        bot_dir(&self.id)
     }
     pub fn allows(&self, project_path: &str) -> bool {
         self.projects.is_empty() || self.projects.iter().any(|p| p == project_path)
     }
+}
+
+/// Carpeta de un bot. Los creados cuando la app se llamaba tonycode se quedan donde estaban:
+/// Claude guarda cada conversación según la carpeta, y al moverla no se podría retomar.
+pub fn bot_dir(id: &str) -> PathBuf {
+    let new = app_dir().join("bots").join(id);
+    let old = legacy_dir().join("bots").join(id);
+    if !new.exists() && old.exists() { old } else { new }
 }
 
 pub fn inbox_dir() -> PathBuf {
@@ -209,7 +217,35 @@ pub fn home() -> PathBuf {
 }
 
 pub fn app_dir() -> PathBuf {
+    home().join(".oteahub")
+}
+
+/// Carpeta de datos de cuando la app se llamaba tonycode. Conserva los worktrees y bots de entonces.
+pub fn legacy_dir() -> PathBuf {
     home().join(".tonycode")
+}
+
+/// Variable de entorno de la app. Las sesiones abiertas antes del cambio de nombre tienen la anterior.
+pub fn env_var(name: &str) -> Option<String> {
+    std::env::var(format!("OTEAHUB_{name}")).or_else(|_| std::env::var(format!("TONYCODE_{name}"))).ok()
+}
+
+/// Primera vez con el nombre nuevo: copia la configuración de tonycode. No mueve ni borra nada.
+pub fn migrate() {
+    let (old, new) = (legacy_dir().join("tonycode.toml"), Config::path());
+    if new.exists() || !old.exists() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(app_dir());
+    let src = app_dir().join("source_dir");
+    if !src.exists() {
+        let _ = std::fs::copy(legacy_dir().join("source_dir"), src);
+    }
+    let tmp = new.with_extension(format!("tmp{}", std::process::id()));
+    match std::fs::copy(&old, &tmp).and_then(|_| std::fs::rename(&tmp, &new)) {
+        Ok(()) => crate::log::log("configuración de tonycode copiada a OteaHub"),
+        Err(e) => crate::log::log(format!("no pude copiar la configuración de tonycode: {e}")),
+    }
 }
 
 pub fn expand(p: &str) -> PathBuf {
@@ -232,7 +268,7 @@ pub fn short(p: &Path) -> String {
 
 impl Config {
     pub fn path() -> PathBuf {
-        app_dir().join("tonycode.toml")
+        app_dir().join("oteahub.toml")
     }
 
     pub fn load() -> Config {
@@ -242,7 +278,7 @@ impl Config {
                 Ok(c) => return c,
                 Err(e) => {
                     let _ = std::fs::copy(&p, p.with_extension("toml.bak"));
-                    eprintln!("tonycode: config inválida ({e}), se respaldó y se usa una nueva");
+                    eprintln!("oteahub: config inválida ({e}), se respaldó y se usa una nueva");
                 }
             }
         }

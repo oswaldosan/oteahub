@@ -1,4 +1,4 @@
-//! Revisa si hay commits nuevos en el repo de tonycode y permite actualizar con un clic.
+//! Revisa si hay commits nuevos en el repo de OteaHub y permite actualizar con un clic.
 
 use crate::trf;
 use std::path::{Path, PathBuf};
@@ -6,7 +6,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub const BUILT_COMMIT: &str = env!("TONYCODE_COMMIT");
+pub const BUILT_COMMIT: &str = env!("OTEAHUB_COMMIT");
 
 #[derive(Clone, Default)]
 pub enum Upd {
@@ -85,7 +85,7 @@ pub fn update_script(dir: &Path) -> String {
 cd '{dir}'
 git pull --ff-only
 SHA=$(git rev-parse --short=7 HEAD)
-ZIP="tonycode-macos-arm64.zip"
+ZIP="oteahub-macos-arm64.zip"
 TMP=$(mktemp -d)
 OK=0
 if [ "$(uname -m)" = "arm64" ] && [ "$(uname)" = "Darwin" ]; then
@@ -96,9 +96,9 @@ fi
 if [ "$OK" = "1" ]; then
   ditto -x -k "$TMP/$ZIP" "$TMP/x"
   mkdir -p "$HOME/Applications"
-  rm -rf "$HOME/Applications/tonycode.app"
-  mv "$TMP/x/tonycode.app" "$HOME/Applications/tonycode.app"
-  mkdir -p "$HOME/.tonycode" && pwd > "$HOME/.tonycode/source_dir"
+  rm -rf "$HOME/Applications/OteaHub.app"
+  mv "$TMP/x/OteaHub.app" "$HOME/Applications/OteaHub.app"
+  mkdir -p "$HOME/.oteahub" && pwd > "$HOME/.oteahub/source_dir"
   echo "==> Instalado el build precompilado"
 else
   echo "==> No hay build precompilado para $SHA todavía; compilando"
@@ -106,7 +106,7 @@ else
 fi
 rm -rf "$TMP"
 echo
-echo TONYCODE_UPDATE_OK
+echo OTEAHUB_UPDATE_OK
 "#,
         dir = dir.display().to_string().replace('\'', "'\\''"),
         repo = REPO
@@ -123,7 +123,7 @@ pub fn update_command() -> (String, Vec<String>) {
 pub fn relaunch() {
     #[cfg(target_os = "macos")]
     {
-        let _ = Command::new("sh").args(["-c", "sleep 1; open \"$HOME/Applications/tonycode.app\""]).spawn();
+        let _ = Command::new("sh").args(["-c", "sleep 1; open \"$HOME/Applications/OteaHub.app\""]).spawn();
     }
     #[cfg(not(target_os = "macos"))]
     {

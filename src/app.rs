@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Clave de la terminal rápida en el daemon.
+// (con el nombre anterior a propósito: así se reconecta a la que ya estaba abierta)
 const QUICK: &str = "tonycode-quick-terminal";
 
 const PANEL: Color32 = Color32::from_rgb(0x16, 0x17, 0x1A);
@@ -305,10 +306,14 @@ impl App {
         let font_name = setup_fonts(&cc.egui_ctx, &cfg0.term_font);
         term::set_theme(&cfg0.term_theme);
         setup_style(&cc.egui_ctx);
-        crate::log::log(format!("tonycode {} {} iniciado", env!("CARGO_PKG_VERSION"), updater::short_commit()));
+        crate::log::log(format!("OteaHub {} {} iniciado", env!("CARGO_PKG_VERSION"), updater::short_commit()));
         crate::daemon::ensure_fresh();
         let cfg = Config::load();
         crate::i18n::set_lang(&cfg.lang);
+        let mut cfg = cfg;
+        if cfg.term_theme == "tonycode" {
+            cfg.term_theme = "OteaHub".into();
+        }
         cfg.save();
         let last = cfg.last_chat.clone();
         let mut app = Self {
@@ -366,6 +371,7 @@ impl App {
         };
         updater::spawn_checker(app.upd.clone(), cc.egui_ctx.clone());
         app.reattach_sessions(&cc.egui_ctx);
+        crate::bridge::cleanup();
         if let Some(id) = last {
             if app.cfg.find_chat(&id).is_some() {
                 app.apply(Act::SelectChat(id), &cc.egui_ctx);
@@ -378,6 +384,10 @@ impl App {
     fn reattach_sessions(&mut self, ctx: &egui::Context) {
         #[cfg(unix)]
         for key in crate::daemon::list() {
+            if key == QUICK {
+                self.quick = Term::attach(&key, &self.current_dir(), ctx.clone());
+                continue;
+            }
             let cwd = if let Some((p, c)) = self.cfg.find_chat(&key) {
                 Self::chat_cwd(p, c)
             } else if let Some(b) = self.cfg.bot(&key) {
@@ -480,7 +490,7 @@ impl App {
         };
         let mut env = vec![
             ("CLAUDE_CONFIG_DIR".to_string(), acct_dir.to_string_lossy().to_string()),
-            ("TONYCODE_CHAT".to_string(), key.to_string()),
+            ("OTEAHUB_CHAT".to_string(), key.to_string()),
         ];
         env.extend(extra_env);
         let rt = self.rt.entry(key.to_string()).or_default();
@@ -515,7 +525,7 @@ impl App {
         let cwd = Self::chat_cwd(p, c);
         if c.is_shell() {
             let sh = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-            let env = vec![("TONYCODE_CHAT".to_string(), id.to_string())];
+            let env = vec![("OTEAHUB_CHAT".to_string(), id.to_string())];
             let rt = self.rt.entry(id.to_string()).or_default();
             match Term::open(id, &sh, &["-l".to_string()], &cwd, &env, fresh, ctx.clone()) {
                 Ok(t) => {
@@ -552,7 +562,7 @@ impl App {
         match bots::prepare(&self.cfg, &bot) {
             Ok(dir) => {
                 let acct = self.cfg.account_dir(&bot.account);
-                self.spawn_claude(id, dir, acct, bot.session_id.clone(), None, vec![("TONYCODE_BOT".into(), bot.id.clone())], fresh, ctx);
+                self.spawn_claude(id, dir, acct, bot.session_id.clone(), None, vec![("OTEAHUB_BOT".into(), bot.id.clone())], fresh, ctx);
             }
             Err(e) => self.rt.entry(id.to_string()).or_default().err = Some(trf!("No pude preparar la carpeta del bot: {e}", "Could not prepare the bot folder: {e}")),
         }
@@ -585,7 +595,7 @@ impl App {
             if git::is_repo(&root) {
                 let slug = format!("chat-{n}-{}", &id[..4]);
                 let wtp = config::app_dir().join("worktrees").join(&pname).join(&slug);
-                let branch = format!("tonycode/{slug}");
+                let branch = format!("oteahub/{slug}");
                 let _ = std::fs::create_dir_all(wtp.parent().unwrap());
                 let wt_s = wtp.to_string_lossy().to_string();
                 match git::run(&root, &["worktree", "add", "-b", &branch, &wt_s]) {
@@ -607,7 +617,7 @@ impl App {
         Some(id)
     }
 
-    /// Lee las órdenes que dejan los bots en ~/.tonycode/inbox.
+    /// Lee las órdenes que dejan los bots en ~/.oteahub/inbox.
     fn process_inbox(&mut self, ctx: &egui::Context) {
         if self.last_inbox.elapsed() < Duration::from_millis(900) || self.cfg.bots.is_empty() {
             return;
@@ -1174,7 +1184,7 @@ impl App {
         match upd {
             Upd::Available(_) => self.start_update(ctx),
             Upd::UpToDate => self.toast(trf!("Ya tienes la última versión ({})", "You already have the latest version ({})", updater::short_commit())),
-            Upd::NoRepo => self.toast(tr("Esta instalación no viene de un clon git: clona el repo en ~/tonycode y corre install.sh", "This install is not from a git clone: clone the repo into ~/tonycode and run install.sh")),
+            Upd::NoRepo => self.toast(tr("Esta instalación no viene de un clon git: clona el repo en ~/oteahub y corre install.sh", "This install is not from a git clone: clone the repo into ~/oteahub and run install.sh")),
             Upd::Error(e) => {
                     crate::log::log(format!("check: {e}"));
                     self.toast(trf!("No se pudo buscar actualizaciones: {e}", "Could not check for updates: {e}"));
@@ -1423,7 +1433,7 @@ impl App {
         let chats: usize = self.cfg.groups.iter().flat_map(|g| g.projects.iter()).map(|p| p.chats.len()).sum();
         let live = self.rt.values().filter(|r| r.term.as_ref().map(|t| t.is_alive()).unwrap_or(false)).count();
         format!(
-            "tonycode {} ({})\nsistema: {os} {}\ndaemon: {daemon}\nproyectos: {} · chats: {chats} · bots: {} · sesiones vivas: {live}\nvoz: {} · idioma: {}\n\n--- log ---\n{}",
+            "OteaHub {} ({})\nsistema: {os} {}\ndaemon: {daemon}\nproyectos: {} · chats: {chats} · bots: {} · sesiones vivas: {live}\nvoz: {} · idioma: {}\n\n--- log ---\n{}",
             env!("CARGO_PKG_VERSION"),
             updater::BUILT_COMMIT,
             std::env::consts::ARCH,
@@ -2078,7 +2088,7 @@ impl App {
             .frame(Frame::new().fill(PANEL).inner_margin(Margin::symmetric(12, 6)).stroke(egui::Stroke::new(1.0_f32, LINE)))
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.menu_button(RichText::new("tonycode ▾").strong().color(TEXT), |ui| {
+                    ui.menu_button(RichText::new("OteaHub ▾").strong().color(TEXT), |ui| {
                         ui.set_min_width(220.0);
                         let checking = self.upd_checking.load(std::sync::atomic::Ordering::SeqCst);
                         let busy = checking || self.upd_term.as_ref().map(|t| t.is_alive()).unwrap_or(false);
@@ -2647,7 +2657,7 @@ impl App {
                                         acts.push(Act::OpenIconPicker(IconTarget::Project(p.path.clone())));
                                         ui.close_menu();
                                     }
-                                    if ui.button(tr("Quitar de tonycode", "Remove from tonycode")).clicked() {
+                                    if ui.button(tr("Quitar de OteaHub", "Remove from OteaHub")).clicked() {
                                         acts.push(Act::RemoveProject(p.path.clone()));
                                         ui.close_menu();
                                     }
@@ -3550,7 +3560,7 @@ impl App {
             let upd = self.upd.lock().map(|u| u.clone()).unwrap_or_default();
             let mut start = false;
             let mut restart = false;
-            egui::Window::new(tr("Actualizar tonycode", "Update tonycode"))
+            egui::Window::new(tr("Actualizar OteaHub", "Update OteaHub"))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
@@ -3574,7 +3584,7 @@ impl App {
                         }
                         Some(t) => {
                             let alive = t.is_alive();
-                            let ok = t.screen_text().contains("TONYCODE_UPDATE_OK");
+                            let ok = t.screen_text().contains("OTEAHUB_UPDATE_OK");
                             ui.allocate_ui(vec2(780.0, 340.0), |ui| {
                                 ui.set_min_size(vec2(780.0, 340.0));
                                 let st = term::Style { size: 12.0, line: 1.1, cursor: term::CursorKind::Bar };
@@ -3592,7 +3602,7 @@ impl App {
                                     ui.label(
                                         RichText::new(trf!("Listo. Tienes {live} sesiones abiertas: se retoman solas al reiniciar.", "Done. You have {live} open sessions: they resume on restart.")).color(OK),
                                     );
-                                    if ui.button(RichText::new(tr("Reiniciar tonycode", "Restart tonycode")).strong()).clicked() {
+                                    if ui.button(RichText::new(tr("Reiniciar OteaHub", "Restart OteaHub")).strong()).clicked() {
                                         restart = true;
                                     }
                                 }
@@ -3709,8 +3719,8 @@ fn notify_rich(title: &str, msg: &str, image: Option<&Path>) {
     {
         if let Some(tn) = terminal_notifier() {
             let mut cmd = std::process::Command::new(tn);
-            let group = format!("tonycode-{title}");
-            cmd.args(["-title", "tonycode", "-subtitle", title, "-message", msg, "-group", group.as_str()]);
+            let group = format!("oteahub-{title}");
+            cmd.args(["-title", "OteaHub", "-subtitle", title, "-message", msg, "-group", group.as_str()]);
             if let Some(img) = image {
                 let img = img.to_string_lossy().to_string();
                 cmd.args(["-contentImage", img.as_str()]);
@@ -3721,7 +3731,7 @@ fn notify_rich(title: &str, msg: &str, image: Option<&Path>) {
         }
         let q = |s: &str| s.replace('\\', "").replace('"', "'");
         let _ = std::process::Command::new("osascript")
-            .args(["-e", &format!("display notification \"{}\" with title \"tonycode\" subtitle \"{}\"", q(msg), q(title))])
+            .args(["-e", &format!("display notification \"{}\" with title \"OteaHub\" subtitle \"{}\"", q(msg), q(title))])
             .spawn();
     }
     #[cfg(not(target_os = "macos"))]
@@ -3736,7 +3746,7 @@ fn notify(msg: &str) {
     {
         let m = msg.replace('"', "'");
         let _ = std::process::Command::new("osascript")
-            .args(["-e", &format!("display notification \"{m}\" with title \"tonycode\"")])
+            .args(["-e", &format!("display notification \"{m}\" with title \"OteaHub\"")])
             .spawn();
     }
     #[cfg(not(target_os = "macos"))]

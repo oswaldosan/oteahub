@@ -1,5 +1,5 @@
 //! Daemon de sesiones: un proceso de fondo dueño de las PTY. Las sesiones de Claude siguen
-//! vivas aunque cierres o actualices tonycode; al volver, la app se reconecta y recupera la pantalla.
+//! vivas aunque cierres o actualices OteaHub; al volver, la app se reconecta y recupera la pantalla.
 //!
 //! Protocolo por socket Unix, tramas: [tipo u8][largo u32 BE][datos].
 
@@ -40,8 +40,25 @@ pub const PIDS_R: u8 = 17;
 pub const PROTO: &str = "2";
 const BACKLOG_CAP: usize = 1_500_000;
 
-pub fn sock_path() -> PathBuf {
+/// Socket del daemon propio.
+fn own_sock() -> PathBuf {
     config::app_dir().join("daemon.sock")
+}
+
+/// Socket del daemon de cuando la app se llamaba tonycode.
+fn legacy_sock() -> PathBuf {
+    config::legacy_dir().join("daemon.sock")
+}
+
+/// Se usa el daemon anterior porque todavía tiene sesiones trabajando.
+static LEGACY: AtomicBool = AtomicBool::new(false);
+
+pub fn legacy() -> bool {
+    LEGACY.load(Ordering::SeqCst)
+}
+
+pub fn sock_path() -> PathBuf {
+    if legacy() { legacy_sock() } else { own_sock() }
 }
 
 pub fn write_frame(w: &mut impl Write, t: u8, data: &[u8]) -> std::io::Result<()> {
@@ -108,10 +125,10 @@ fn sessions() -> &'static Mutex<HashMap<String, Arc<Session>>> {
 static CLIENTS: AtomicUsize = AtomicUsize::new(0);
 
 fn version() -> String {
-    format!("{} {}", env!("CARGO_PKG_VERSION"), env!("TONYCODE_COMMIT"))
+    format!("{} {}", env!("CARGO_PKG_VERSION"), env!("OTEAHUB_COMMIT"))
 }
 
-/// `tonycode daemon`
+/// `oteahub daemon`
 #[cfg(unix)]
 pub fn run() -> i32 {
     use std::os::unix::fs::PermissionsExt;
@@ -355,7 +372,7 @@ static SPAWNED: AtomicBool = AtomicBool::new(false);
 /// Conecta con el daemon; si no está corriendo, lo arranca (una vez por ejecución).
 #[cfg(unix)]
 pub fn connect() -> Option<UnixStream> {
-    if std::env::var("TONYCODE_NO_DAEMON").is_ok() {
+    if std::env::var("OTEAHUB_NO_DAEMON").is_ok() {
         return None;
     }
     if let Ok(s) = UnixStream::connect(sock_path()) {
@@ -404,17 +421,25 @@ fn ask(t: u8, d: &[u8], expect: u8) -> Option<Vec<u8>> {
 /// sesiones, lo reemplaza por uno nuevo.
 #[cfg(unix)]
 pub fn ensure_fresh() {
-    if std::env::var("TONYCODE_NO_DAEMON").is_ok() {
+    if std::env::var("OTEAHUB_NO_DAEMON").is_ok() {
         return;
+    }
+    // El daemon propio manda; el anterior solo si es el único que corre.
+    LEGACY.store(UnixStream::connect(own_sock()).is_err() && UnixStream::connect(legacy_sock()).is_ok(), Ordering::SeqCst);
+    if legacy() && ask(HELLO, b"", HELLO_R).is_none() {
+        LEGACY.store(false, Ordering::SeqCst);
     }
     if let Some(d) = ask(HELLO, b"", HELLO_R) {
         if let Ok(h) = serde_json::from_slice::<Hello>(&d) {
-            OLD.store(h.proto != PROTO, Ordering::SeqCst);
-            if h.proto != PROTO && h.sessions == 0 {
+            OLD.store(h.proto != PROTO || legacy(), Ordering::SeqCst);
+            OLD_PROTO.store(h.proto != PROTO, Ordering::SeqCst);
+            if (h.proto != PROTO || legacy()) && h.sessions == 0 {
                 log(format!("daemon con protocolo {} lo reemplazo por {}", h.proto, PROTO));
                 let _ = ask(SHUTDOWN, b"", 255);
                 std::thread::sleep(Duration::from_millis(200));
                 OLD.store(false, Ordering::SeqCst);
+                OLD_PROTO.store(false, Ordering::SeqCst);
+                LEGACY.store(false, Ordering::SeqCst);
                 SPAWNED.store(false, Ordering::SeqCst);
             }
         }
@@ -423,6 +448,8 @@ pub fn ensure_fresh() {
 
 /// El daemon que corre es de una versión anterior (se quedó por tener sesiones vivas).
 static OLD: AtomicBool = AtomicBool::new(false);
+/// Además habla un protocolo anterior: no informa los pid.
+static OLD_PROTO: AtomicBool = AtomicBool::new(false);
 
 /// Antes de abrir una sesión: si el daemon viejo ya se quedó sin sesiones, lo cambia por el nuevo.
 #[cfg(unix)]
@@ -435,7 +462,7 @@ pub fn replace_if_old() {
 /// Pid de cada sesión. None si no hay daemon o es de una versión que no lo informa.
 #[cfg(unix)]
 pub fn pids() -> Option<HashMap<String, u32>> {
-    if OLD.load(Ordering::SeqCst) || std::env::var("TONYCODE_NO_DAEMON").is_ok() {
+    if OLD_PROTO.load(Ordering::SeqCst) || std::env::var("OTEAHUB_NO_DAEMON").is_ok() {
         return None;
     }
     ask(PIDS, b"", PIDS_R).and_then(|d| serde_json::from_slice(&d).ok())
@@ -444,7 +471,7 @@ pub fn pids() -> Option<HashMap<String, u32>> {
 /// Sesiones vivas en el daemon (sin arrancarlo si no existe).
 #[cfg(unix)]
 pub fn list() -> Vec<String> {
-    if std::env::var("TONYCODE_NO_DAEMON").is_ok() {
+    if std::env::var("OTEAHUB_NO_DAEMON").is_ok() {
         return vec![];
     }
     ask(LIST, b"", LIST_R).and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()

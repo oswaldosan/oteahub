@@ -1,4 +1,4 @@
-//! Registro en ~/.tonycode/logs/tonycode.log y captura de panics.
+//! Registro en ~/.oteahub/logs/oteahub.log y captura de panics.
 
 use crate::config;
 use std::io::Write;
@@ -9,7 +9,7 @@ pub fn dir() -> PathBuf {
 }
 
 pub fn path() -> PathBuf {
-    dir().join("tonycode.log")
+    dir().join("oteahub.log")
 }
 
 /// Fecha y hora UTC legible sin dependencias extra.

@@ -7,7 +7,7 @@ use crate::git;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// Orden que el bot deja en ~/.tonycode/inbox y la app ejecuta.
+/// Orden que el bot deja en ~/.oteahub/inbox y la app ejecuta.
 #[derive(Serialize, Deserialize)]
 pub struct Order {
     pub kind: String, // "delegate" | "send"
@@ -46,9 +46,9 @@ pub struct TaskStatus {
 pub fn prepare(cfg: &Config, bot: &Bot) -> std::io::Result<PathBuf> {
     let dir = bot.dir();
     std::fs::create_dir_all(dir.join(".claude"))?;
-    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("tonycode"));
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("oteahub"));
     let tc = dir.join("tc");
-    std::fs::write(&tc, format!("#!/bin/sh\nTONYCODE_BOT='{}' exec '{}' \"$@\"\n", bot.id, exe.display()))?;
+    std::fs::write(&tc, format!("#!/bin/sh\nOTEAHUB_BOT='{}' exec '{}' \"$@\"\n", bot.id, exe.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -79,10 +79,10 @@ fn instructions(cfg: &Config, bot: &Bot) -> String {
     let approve = if bot.allow_approve {
         "Puedes responder a prompts de permiso con `./tc send`, pero solo para comandos de lectura, tests o builds. Nunca apruebes push, merge, deploy, borrados ni migraciones: eso lo decide el usuario."
     } else {
-        "No puedes aprobar permisos: si una tarea queda en estado `needs`, avisa al usuario para que la apruebe en tonycode (sección Te necesita)."
+        "No puedes aprobar permisos: si una tarea queda en estado `needs`, avisa al usuario para que la apruebe en OteaHub (sección Te necesita)."
     };
     format!(
-        r#"# {name}: lead bot de tonycode
+        r#"# {name}: lead bot de OteaHub
 
 Eres un lead que coordina trabajo entre varios proyectos (repos). Recibes tickets o pedidos del usuario,
 decides a qué proyecto pertenece cada uno y delegas. No editas el código de los proyectos tú mismo:
@@ -118,7 +118,7 @@ cada tarea delegada corre en su propia sesión de Claude dentro del proyecto{wt}
 }
 
 pub fn status_path(bot_id: &str) -> PathBuf {
-    config::app_dir().join("bots").join(bot_id).join("status.json")
+    config::bot_dir(bot_id).join("status.json")
 }
 
 // ---------------- CLI ----------------
@@ -183,9 +183,9 @@ fn run_cli(cmd: &str, rest: &[String]) -> Result<(), String> {
     }
     let cfg = Config::load();
     crate::i18n::set_lang(&cfg.lang);
-    let bot_id = std::env::var("TONYCODE_BOT")
-        .map_err(|_| tr("falta TONYCODE_BOT (corre ./tc desde la carpeta del bot)", "TONYCODE_BOT is missing (run ./tc from the bot folder)").to_string())?;
-    let bot = cfg.bot(&bot_id).ok_or(tr("el bot ya no existe en tonycode", "the bot no longer exists in tonycode"))?.clone();
+    let bot_id = config::env_var("BOT")
+        .ok_or_else(|| tr("falta OTEAHUB_BOT (corre ./tc desde la carpeta del bot)", "OTEAHUB_BOT is missing (run ./tc from the bot folder)").to_string())?;
+    let bot = cfg.bot(&bot_id).ok_or(tr("el bot ya no existe en OteaHub", "the bot no longer exists in OteaHub"))?.clone();
     match cmd {
         "projects" => {
             for p in cfg.bot_projects(&bot) {
@@ -225,7 +225,7 @@ fn run_cli(cmd: &str, rest: &[String]) -> Result<(), String> {
             let full = resolve_task(&cfg, &bot, id)?;
             let state = read_status(&bot).tasks.into_iter().find(|t| t.id == full).map(|t| t.state).unwrap_or_default();
             if state == "needs" && !bot.allow_approve {
-                return Err(trf!("la tarea {id} espera aprobación del usuario; avísale para que la apruebe en tonycode", "task {id} is waiting for user approval; tell the user to approve it in tonycode"));
+                return Err(trf!("la tarea {id} espera aprobación del usuario; avísale para que la apruebe en OteaHub", "task {id} is waiting for user approval; tell the user to approve it in OteaHub"));
             }
             write_order(&Order { kind: "send".into(), bot: bot.id.clone(), id: full, project: String::new(), title: String::new(), text })?;
             println!("{}", trf!("Enviado a {id}", "Sent to {id}"));
@@ -341,10 +341,10 @@ fn instructions_en(bot: &Bot, projects: &str) -> String {
     let approve = if bot.allow_approve {
         "You may answer permission prompts with `./tc send`, but only for read-only commands, tests or builds. Never approve push, merge, deploy, deletions or migrations: the user decides those."
     } else {
-        "You cannot approve permissions: if a task is in `needs` state, tell the user so they approve it in tonycode (Needs you section)."
+        "You cannot approve permissions: if a task is in `needs` state, tell the user so they approve it in OteaHub (Needs you section)."
     };
     format!(
-        r#"# {name}: tonycode lead bot
+        r#"# {name}: OteaHub lead bot
 
 You are a lead who coordinates work across several projects (repos). You receive tickets or requests
 from the user, decide which project each one belongs to, and delegate. You do not edit the projects'
