@@ -108,5 +108,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/OteaHub.dmg dist/OteaHub-macos.zip \
-            --verify-tag --latest --title "OTEA HUB ${GITHUB_REF_NAME#v}" --generate-notes
+          # Si el release se creó desde la web de GitHub, solo le agrega los instaladores.
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || \
+            gh release create "$GITHUB_REF_NAME" --verify-tag --latest --title "OTEA HUB ${GITHUB_REF_NAME#v}" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" dist/OteaHub.dmg dist/OteaHub-macos.zip --clobber
